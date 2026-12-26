@@ -1,0 +1,50 @@
+import cookieParser from 'cookie-parser';
+import express, { type Express } from 'express';
+import swaggerUi from 'swagger-ui-express';
+import { errorHandler, notFoundHandler } from './common/errorHandler.js';
+import { logger } from './common/logger.js';
+import { pool } from './config/db.js';
+import { env } from './config/env.js';
+import { redis } from './config/redis.js';
+import { buildOpenApi } from './docs/openapi.js';
+import { authRouter } from './modules/auth/auth.routes.js';
+import { evalRouter } from './modules/eval/eval.routes.js';
+import { ordersRouter } from './modules/orders/orders.routes.js';
+
+export function createApp({ evalHooks = env.ENABLE_EVAL_HOOKS } = {}): Express {
+  const app = express();
+  app.disable('x-powered-by');
+  app.set('trust proxy', env.TRUST_PROXY);
+
+  app.use((req, res, next) => {
+    const startedAt = performance.now();
+    res.on('finish', () => {
+      const ms = Math.round(performance.now() - startedAt);
+      logger.info({ method: req.method, path: req.originalUrl.split('?')[0], status: res.statusCode, ms }, 'request');
+    });
+    next();
+  });
+  app.use(express.json());
+  app.use(cookieParser());
+
+  app.get('/health', async (_req, res) => {
+    const [postgres, redisCheck] = await Promise.allSettled([pool.query('SELECT 1'), redis.ping()]);
+    const checks = { postgres: postgres.status === 'fulfilled', redis: redisCheck.status === 'fulfilled' };
+    const healthy = checks.postgres && checks.redis;
+    res.status(healthy ? 200 : 503).json({ status: healthy ? 'ok' : 'degraded', checks });
+  });
+
+  const openapi = buildOpenApi({ evalHooks });
+  app.get('/openapi.json', (_req, res) => {
+    res.json(openapi);
+  });
+  app.use('/docs', swaggerUi.serve, swaggerUi.setup(openapi));
+
+  app.use('/api/auth', authRouter());
+  app.use('/api/orders', ordersRouter());
+  if (evalHooks) app.use('/api/eval', evalRouter());
+
+  app.use(notFoundHandler);
+  app.use(errorHandler);
+  return app;
+}
