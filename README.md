@@ -104,6 +104,8 @@ The SSE stream closes after `DELIVERED` or `CANCELLED`. `EventSource` reconnects
 | `WEBHOOK_TOLERANCE_SEC` | `300` | Accepted age of a signature |
 | `OFFER_TIMEOUT_MS` | `30000` | How long a rider has to accept |
 | `RUN_WORKERS` | `true` | Set it to `false` when `npm run start:worker` runs dispatch in its own process |
+| `DATABASE_URL_UNPOOLED` | none | Direct address for migrations, when `DATABASE_URL` goes through a transaction pooler |
+| `MAX_DB_QUEUE` | `1000` | Waiting requests above which new orders get a `503` |
 | `DISPATCH_CONCURRENCY` | `10` | Orders dispatched at the same time per instance |
 | `RATE_LIMIT_MAX_PER_MIN` | `6000` | Per user. `0` turns a limit off |
 | `RATE_LIMIT_AUTH_PER_MIN` | `60` | Per IP address, for register and login |
@@ -120,6 +122,7 @@ The SSE stream closes after `DELIVERED` or `CANCELLED`. `EventSource` reconnects
 | --- | --- |
 | `npm test` | Integration and race tests on real Postgres and Redis (database `tomato_test`, Redis index 15) |
 | `npm run smoke` | One order end to end on a running server, with a real 30-second timeout |
+| `npm run spike` | 1,000 orders at once with 500 riders. For a local server |
 | `npm run simulate` | 100 moving riders and 300 orders in 2 minutes, then checks the result in Postgres |
 
 The simulator takes `-- --orders 300 --riders 100 --seconds 120`. For a deployed server, set `BASE_URL`, and set `DATABASE_URL` to its database to include the Postgres checks. Variables set in the shell win over `.env`:
@@ -128,13 +131,15 @@ The simulator takes `-- --orders 300 --riders 100 --seconds 120`. For a deployed
 BASE_URL=https://your-app.example.com npm run simulate
 ```
 
+Every push also runs the tests, starts the whole stack with Docker Compose, and runs the smoke test and a spike against it ([workflow](.github/workflows/ci.yml)).
+
 ## Deploy it
 
 ### Vercel (the live deployment)
 
 [vercel.json](vercel.json) runs the `Dockerfile` twice in Singapore: as the web server, and as a daemon that runs `dist/worker.js`. Vercel stops an idle web server, so dispatch cannot live there.
 
-1. Create a project, then add Neon (Postgres) and Upstash (Redis) from the Vercel Marketplace, both in `sin1`. They set `DATABASE_URL_UNPOOLED` and `REDIS_URL`.
+1. Create a project, then add Neon (Postgres) and Upstash (Redis) from the Vercel Marketplace, both in `sin1`. They set `DATABASE_URL`, `DATABASE_URL_UNPOOLED` and `REDIS_URL`.
 2. Set `PORT=3000`, `RUN_WORKERS=false`, `ENABLE_EVAL_HOOKS=true`, `TRUST_PROXY=1` and a random `JWT_SECRET`.
 3. Run `vercel deploy --prod`.
 

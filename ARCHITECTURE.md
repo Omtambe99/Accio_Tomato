@@ -101,9 +101,49 @@ The model sees only what four tools return, and the tools read Postgres and Redi
 
 This limits wrong wording but cannot rule it out, which is why clients should rely on the structured fields.
 
-## 6. What do we give up?
+## 6. How does it handle a sudden spike?
 
-- API, workers and tracking share one process. That is simple to deploy, but they scale together.
+```mermaid
+flowchart LR
+  U[Clients] --> E[Edge or load balancer]
+  E --> W1[Web 1] & W2[Web 2] & W3[Web n]
+  W1 & W2 & W3 -->|pooled connections| PG[(PostgreSQL)]
+  W1 & W2 & W3 -->|pings, limits, events| R[(Redis)]
+  W1 & W2 & W3 -->|READY orders| Q[[BullMQ]]
+  Q --> D1[Worker 1] & D2[Worker n]
+  D1 & D2 --> PG & R
+```
+
+The web servers and workers hold no state, so each can be added separately: web servers for more requests, workers for more dispatches. The queue sits between them. When 1,000 orders become `READY` at once, the requests finish and the workers catch up.
+
+**What a spike would break first, and what stops it:**
+
+| Risk | Protection |
+| --- | --- |
+| More new connections than the server can queue | A listen queue of 4,096 instead of Node's 511. The operating system can set a lower limit |
+| Every new web server opens its own database connections until Postgres is full | A small pool per server, going through a transaction pooler. Migrations use the direct address |
+| Requests pile up until all of them time out | Above 1,000 waiting requests (`MAX_DB_QUEUE`), new orders and reads get `503` with `Retry-After`. Payments, status changes and offers still go through, so running orders finish |
+| Many servers start together and wait for one migration lock | The lock is taken only when a migration is pending |
+| All orders want the same nearest riders | A 2-second claim in Redis sends parallel dispatches to different riders. Row locks still decide |
+| Every dispatch loads hundreds of riders | Riders are read in groups, nearest first. The surge score is shared for 2 seconds |
+| Orders without a rider all retry at the same moment | Retries every 1 to 4 seconds, with a random part |
+| One stuck query holds its locks | Postgres ends statements and idle transactions after 15 seconds |
+| Redis is slow or down | Redis calls give up after 2 seconds. Rate limits let requests through, and a sweep queues missed orders later |
+
+**Measured** on one laptop that also ran the test client, Postgres and Redis, with one web server and one worker (`npm run spike`): 1,000 orders placed at once took about 2 seconds, and 1,000 payments about 1 second. When all 1,000 became `READY` together with 500 riders online, 95% had an offer within about 6 seconds. No order was assigned twice.
+
+**Next steps for a real launch,** in the order they would be needed:
+
+1. More worker instances, then more web servers in more than one zone.
+2. Redis with a replica and automatic failover. It is the only copy of the job queue, although the sweep can rebuild that from Postgres.
+3. Read replicas for order history and support questions. Dispatch must stay on the primary.
+4. One Redis location index and one dispatch queue per city, so a spike in one city cannot slow down another.
+5. Old orders in monthly partitions, so the active tables stay small.
+6. Alerts on queue length, time from `READY` to the first offer, 503 responses and failed payments.
+
+## 7. What do we give up?
+
+- The API and the tracking gateway share one process, so they scale together.
 - Pub/sub does not store events. A client that reconnects gets a new snapshot, not the events it missed.
 - Each ETA ignores other stops on a batched route.
 - There are no refunds. A payment for a cancelled order is recorded and logged.
