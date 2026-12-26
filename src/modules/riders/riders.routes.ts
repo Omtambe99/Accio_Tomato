@@ -6,6 +6,7 @@ import { pool } from '../../config/db.js';
 import { actorLimit } from '../../middlewares/rateLimiter.js';
 import { currentUser, requireAuth } from '../auth/auth.middleware.js';
 import { acceptOffer, declineOffer, listOpenOffers } from '../dispatch/offers.service.js';
+import { nudgeWorker } from '../dispatch/worker.wake.js';
 import { publishTrackEvent } from '../tracking/tracking.events.js';
 import { locationSchema, offerParams } from './riders.schema.js';
 import { savePosition } from './riders.store.js';
@@ -31,7 +32,10 @@ export function ridersRouter(): Router {
       await assertActsFor(req, params.id);
       const now = Date.now();
       const orders = await savePosition(params.id, body, now);
-      await afterCommit(...orders.map((order) => publishTrackEvent('location', order, { ...body, updated_at: now })));
+      await afterCommit(
+        nudgeWorker(),
+        ...orders.map((order) => publishTrackEvent('location', order, { ...body, updated_at: now })),
+      );
       res.json({ rider_id: params.id, ...body, updated_at: new Date(now), active_orders: orders.length });
     }),
   );
@@ -40,6 +44,7 @@ export function ridersRouter(): Router {
     '/:id/offers',
     validated({ params: idParams }, async (req, res, { params }) => {
       await assertActsFor(req, params.id);
+      await afterCommit(nudgeWorker());
       res.json({ offers: await listOpenOffers(params.id) });
     }),
   );

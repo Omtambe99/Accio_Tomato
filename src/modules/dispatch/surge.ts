@@ -3,9 +3,8 @@ import { redis } from '../../config/redis.js';
 import type { Coords } from '../../utils/geo.js';
 import { geoIndexLat } from '../riders/riders.store.js';
 import { findNearbyRiders } from './candidates.js';
+import { WAITING_ORDERS_KEY } from './waiting.js';
 
-/** Pickup points of READY orders that still need a rider. */
-export const WAITING_ORDERS_KEY = 'orders:waiting:geo';
 export const ZONE_RADIUS_KM = 3;
 const MAX_MULTIPLIER = 2;
 

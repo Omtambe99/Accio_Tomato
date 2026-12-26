@@ -1,0 +1,213 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Tomato Live</title>
+<meta name="description" content="Order dispatch and live tracking backend. Watch one order go from payment to delivery.">
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Ccircle cx='16' cy='18' r='12' fill='%23d43d2a'/%3E%3Cpath d='M16 7c-3-3-6-2-7 0 3 0 5 1 7 3 2-2 4-3 7-3-1-2-4-3-7 0z' fill='%232f6b3a'/%3E%3C/svg%3E">
+<style>
+  :root {
+    --paper: #f3f5f1; --card: #ffffff; --ink: #1d2a22; --soft: #5a6a60; --line: #d5ddd6;
+    --tomato: #c63622; --leaf: #2f6b3a; --road: #e3e8e2;
+    color-scheme: light dark;
+  }
+  @media (prefers-color-scheme: dark) {
+    :root {
+      --paper: #131a16; --card: #1b241f; --ink: #e8eee9; --soft: #9fb0a5; --line: #314037;
+      --tomato: #f2705c; --leaf: #7cc48a; --road: #26312b;
+    }
+  }
+  * { box-sizing: border-box; }
+  body { margin: 0; background: var(--paper); color: var(--ink); font: 16px/1.55 "Segoe UI", system-ui, sans-serif; }
+  main { max-width: 1040px; margin: 0 auto; padding: 48px 24px 72px; }
+  h1 { margin: 0 0 8px; font-size: clamp(32px, 5vw, 46px); line-height: 1.1; letter-spacing: -0.02em; }
+  h2 { margin: 0 0 12px; font-size: 20px; }
+  p { margin: 0 0 16px; max-width: 64ch; }
+  a { color: var(--tomato); }
+  a:focus-visible, button:focus-visible { outline: 3px solid var(--leaf); outline-offset: 3px; }
+  .soft { color: var(--soft); }
+  .demo { display: grid; grid-template-columns: 3fr 2fr; margin: 32px 0 48px; background: var(--card); border: 1px solid var(--line); border-radius: 14px; overflow: hidden; }
+  .map { min-height: 340px; background: var(--road); }
+  .map svg { display: block; width: 100%; height: 100%; }
+  .side { padding: 24px; display: flex; flex-direction: column; min-width: 0; }
+  button { font: inherit; font-weight: 600; padding: 11px 18px; border: 0; border-radius: 9px; background: var(--tomato); color: var(--card); cursor: pointer; align-self: flex-start; }
+  button:disabled { opacity: 0.55; cursor: default; }
+  .facts { display: flex; gap: 32px; margin: 20px 0 12px; }
+  .facts dt { color: var(--soft); font-size: 14px; }
+  .facts dd { margin: 0; font-size: 22px; font-weight: 600; font-variant-numeric: tabular-nums; }
+  ol { list-style: none; margin: 0; padding: 12px 0 0; border-top: 1px solid var(--line); font-size: 15px; }
+  li { padding: 4px 0; overflow-wrap: anywhere; }
+  .cols { display: grid; grid-template-columns: repeat(auto-fit, minmax(280px, 1fr)); gap: 40px; }
+  .cols ul { margin: 0; padding-left: 18px; }
+  .cols li { padding: 3px 0; }
+  code { font: 14px/1.5 Consolas, ui-monospace, monospace; }
+  .roadline { stroke: var(--line); stroke-width: 10; fill: none; stroke-linecap: round; }
+  .place { fill: var(--card); stroke: var(--ink); stroke-width: 2; }
+  .rider { fill: var(--tomato); transition: transform 0.7s linear; }
+  @media (prefers-reduced-motion: reduce) { .rider { transition: none; } }
+  text { fill: var(--ink); font-size: 14px; }
+  @media (max-width: 760px) { .demo { grid-template-columns: 1fr; } .map { min-height: 240px; } }
+</style>
+</head>
+<body>
+<main>
+  <h1>Tomato Live</h1>
+  <p>The backend of a food delivery service. When food is ready, it offers the order to the nearest free rider and lets the customer follow the delivery live.</p>
+  <p class="soft" id="health">Checking the server…</p>
+
+  <section class="demo" aria-label="Live demo">
+    <div class="map">
+      <svg viewBox="0 0 600 360" role="img" aria-label="Map with the restaurant, the customer and the rider">
+        <path class="roadline" id="road" d="M90 280 L510 80"/>
+        <circle class="place" cx="90" cy="280" r="13"/><text x="90" y="318" text-anchor="middle">Restaurant</text>
+        <circle class="place" cx="510" cy="80" r="13"/><text x="510" y="54" text-anchor="middle">Customer</text>
+        <circle class="rider" id="rider" r="11" style="display:none"/>
+      </svg>
+    </div>
+    <div class="side">
+      <h2>Follow one real order</h2>
+      <p class="soft">Creates test users, pays for an order and delivers it through the public API. It takes about 20 seconds.</p>
+      <button id="run" type="button">Run a live order</button>
+      <dl class="facts">
+        <div><dt>Status</dt><dd id="status">None yet</dd></div>
+        <div><dt>Arrives in</dt><dd id="eta">–</dd></div>
+      </dl>
+      <ol id="log" aria-live="polite"></ol>
+    </div>
+  </section>
+
+  <div class="cols">
+    <section>
+      <h2>Read more</h2>
+      <ul>
+        <li><a href="/docs/">API docs</a>, where you can try every endpoint</li>
+        <li><a href="/openapi.json">OpenAPI document</a></li>
+        <li><a href="https://github.com/Omtambe99/Accio_Tomato">Source code and test logins</a></li>
+        <li><a href="https://github.com/Omtambe99/Accio_Tomato/blob/main/ARCHITECTURE.md">Architecture</a></li>
+      </ul>
+    </section>
+    <section>
+      <h2>Main endpoints</h2>
+      <ul>
+        <li><code>POST /api/orders</code></li>
+        <li><code>POST /api/orders/:id/status</code></li>
+        <li><code>GET /api/orders/:id/track</code></li>
+        <li><code>POST /api/riders/:id/location</code></li>
+        <li><code>POST /api/payments/webhook</code></li>
+        <li><code>POST /api/support/ask</code></li>
+      </ul>
+    </section>
+  </div>
+</main>
+<script>
+const $ = (id) => document.getElementById(id);
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+const FROM = [90, 280], TO = [510, 80];
+const NAMES = { PLACED: 'Placed', ACCEPTED: 'Accepted', READY: 'Ready', PICKED_UP: 'On the way', DELIVERED: 'Delivered', CANCELLED: 'Cancelled' };
+
+fetch('/health').then((r) => r.json()).then((h) => {
+  $('health').textContent = h.status === 'ok' ? 'The server, database and queue are running.' : 'The server is running, but one of its databases is not.';
+}).catch(() => { $('health').textContent = 'The server did not answer. Try again in a moment.'; });
+
+async function api(method, path, token, body, headers) {
+  const res = await fetch(path, {
+    method,
+    headers: { 'Content-Type': 'application/json', ...(token && { Authorization: 'Bearer ' + token }), ...headers },
+    body: typeof body === 'object' ? JSON.stringify(body) : body,
+  });
+  const data = await res.json();
+  if (!res.ok) throw new Error(data.error ? data.error.message : 'The server returned ' + res.status);
+  return data;
+}
+
+// The webhook secret is the public test value from the contest brief, not a real one.
+async function pay(order) {
+  const raw = JSON.stringify({ id: 'evt_' + crypto.randomUUID(), type: 'payment.succeeded', data: { order_id: order.id, amount: order.total } });
+  // The time comes from the server, because a visitor's clock may be wrong.
+  const t = Math.floor(Date.parse(order.created_at) / 1000);
+  const enc = new TextEncoder();
+  const key = await crypto.subtle.importKey('raw', enc.encode('whsec_aiopen_r2_test'), { name: 'HMAC', hash: 'SHA-256' }, false, ['sign']);
+  const mac = new Uint8Array(await crypto.subtle.sign('HMAC', key, enc.encode(t + '.' + raw)));
+  const v1 = [...mac].map((b) => b.toString(16).padStart(2, '0')).join('');
+  return api('POST', '/api/payments/webhook', null, raw, { 'X-Signature': 't=' + t + ',v1=' + v1 });
+}
+
+function log(text) {
+  const li = document.createElement('li');
+  li.textContent = text;
+  $('log').append(li);
+}
+
+let order;
+function show(event) {
+  $('status').textContent = NAMES[event.status] || event.status;
+  const s = event.eta_seconds;
+  $('eta').textContent = s === null ? '–' : s === 0 ? 'Arrived' : s < 90 ? s + ' s' : Math.round(s / 60) + ' min';
+  const at = event.rider_location;
+  if (!at) return;
+  // Progress along the straight line from the restaurant to the customer.
+  const p = Math.max(0, Math.min(1, (at.lat - order.pickup_lat) / (order.dropoff_lat - order.pickup_lat)));
+  $('rider').style.display = '';
+  $('rider').style.transform = `translate(${FROM[0] + (TO[0] - FROM[0]) * p}px, ${FROM[1] + (TO[1] - FROM[1]) * p}px)`;
+}
+
+async function run() {
+  const near = { lat: 12.97 + (Math.random() - 0.5) * 8, lng: 77.59 + (Math.random() - 0.5) * 4 };
+  const { riders: [rider], restaurants: [restaurant], customers: [customer] } =
+    await api('POST', '/api/eval/actors', null, { riders: 1, restaurants: 1, customers: 1, near });
+  order = await api('POST', '/api/orders', customer.token,
+    { restaurant_id: restaurant.id, items: [{ name: 'Tomato soup', quantity: 1, price: 180 }] }, { 'Idempotency-Key': crypto.randomUUID() });
+  log('Order placed: tomato soup, ₹180');
+  const source = new EventSource('/api/orders/' + order.id + '/track?token=' + customer.token);
+  const finished = new Promise((resolve) => {
+    for (const type of ['snapshot', 'status', 'rider_assigned', 'location']) {
+      source.addEventListener(type, (e) => {
+        const event = JSON.parse(e.data);
+        show(event);
+        if (event.status === 'DELIVERED') { source.close(); resolve(); }
+      });
+    }
+  });
+  try {
+    await pay(order);
+    log('Signed payment received, order accepted');
+    await sleep(1200);
+    const step = (status, who) => api('POST', `/api/orders/${order.id}/status`, who.token, { status });
+    const ping = (p) => api('POST', `/api/riders/${rider.id}/location`, rider.token, {
+      lat: order.pickup_lat + (order.dropoff_lat - order.pickup_lat) * p,
+      lng: order.pickup_lng + (order.dropoff_lng - order.pickup_lng) * p,
+    });
+    await ping(0);
+    await step('READY', restaurant);
+    log('Food is ready, looking for the nearest rider');
+    let offer;
+    for (let i = 0; i < 40 && !offer; i++) {
+      offer = (await api('GET', `/api/riders/${rider.id}/offers`, rider.token)).offers[0];
+      if (!offer) await sleep(500);
+    }
+    if (!offer) throw new Error('No rider was offered the order in time');
+    await api('POST', `/api/riders/${rider.id}/offers/${offer.offer_id}/accept`, rider.token);
+    log('The rider accepted the offer');
+    await sleep(1000);
+    await step('PICKED_UP', rider);
+    log('Picked up. The rider now sends their position');
+    for (let i = 1; i <= 10; i++) { await ping(i / 10); await sleep(800); }
+    await step('DELIVERED', rider);
+    await Promise.race([finished, sleep(4000)]);
+    log('Delivered');
+  } finally { source.close(); }
+}
+
+$('run').addEventListener('click', async () => {
+  $('run').disabled = true;
+  $('run').textContent = 'Running…';
+  $('log').replaceChildren();
+  $('rider').style.display = 'none';
+  try { await run(); } catch (err) { log('Stopped: ' + err.message); }
+  $('run').disabled = false;
+  $('run').textContent = 'Run another order';
+});
+</script>
+</body>
+</html>

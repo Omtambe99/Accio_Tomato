@@ -2,6 +2,7 @@ import { type JobsOptions, Queue } from 'bullmq';
 import { logger } from '../../common/logger.js';
 import { env } from '../../config/env.js';
 import { redisBullmq } from '../../config/redis.js';
+import { wakeWorker } from './worker.wake.js';
 
 export type DispatchJob = { orderId: string };
 export type OfferTimeoutJob = { offerId: string; orderId: string; riderId: string };
@@ -46,6 +47,7 @@ export async function enqueueDispatch(orderId: string, offersSoFar = 0): Promise
   await withinTimeout(
     dispatchQueue.add('dispatch-order', { orderId }, { jobId: `dispatch-${orderId}-${offersSoFar}` }),
   );
+  await wakeWorker();
 }
 
 const timeoutJobId = (offerId: string) => `offer-${offerId}`;

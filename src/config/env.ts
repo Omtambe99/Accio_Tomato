@@ -2,11 +2,10 @@ import { z } from 'zod';
 
 const DEV_JWT_SECRET = 'dev-only-secret-change-me-in-production';
 
-const flag = (byDefault: 'true' | 'false') =>
-  z
-    .enum(['true', 'false'])
-    .default(byDefault)
-    .transform((v) => v === 'true');
+const flag = z
+  .enum(['true', 'false'])
+  .default('false')
+  .transform((v) => v === 'true');
 
 /** Requests per minute for one caller. 0 turns the limit off. */
 const rateLimit = (perMinute: number) => z.coerce.number().int().min(0).default(perMinute);
@@ -30,8 +29,10 @@ const envSchema = z
     REDIS_URL: z.string().min(1),
     JWT_SECRET: z.string().min(32),
     JWT_EXPIRES_IN_SECONDS: z.coerce.number().int().positive().default(7 * 24 * 3600),
-    ENABLE_EVAL_HOOKS: flag('false'),
-    RUN_WORKERS: flag('true'),
+    ENABLE_EVAL_HOOKS: flag,
+    /** "on-demand" runs them only while there is work, for hosts that pause idle servers. */
+    RUN_WORKERS: z.enum(['true', 'false', 'on-demand']).default('true'),
+    PUBLIC_URL: z.url().optional(),
     TRUST_PROXY: z.coerce.number().int().min(0).default(0),
     RATE_LIMIT_MAX_PER_MIN: rateLimit(6000),
     RATE_LIMIT_AUTH_PER_MIN: rateLimit(60),
@@ -44,6 +45,10 @@ const envSchema = z
     GEMINI_MODEL: z.string().min(1).default('gemini-3.5-flash-lite'),
     GROQ_API_KEY: optionalSecret,
     GROQ_MODEL: z.string().min(1).default('openai/gpt-oss-120b'),
+  })
+  .refine((e) => e.RUN_WORKERS !== 'on-demand' || e.PUBLIC_URL, {
+    path: ['PUBLIC_URL'],
+    message: 'Needed when RUN_WORKERS is "on-demand", because the app calls itself.',
   })
   .refine((e) => e.NODE_ENV !== 'production' || e.JWT_SECRET !== DEV_JWT_SECRET, {
     path: ['JWT_SECRET'],

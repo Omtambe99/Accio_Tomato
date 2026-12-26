@@ -2,7 +2,7 @@ import { pool } from '../../config/db.js';
 import { redis } from '../../config/redis.js';
 import { enqueueDispatch } from './dispatch.queue.js';
 import { expireOffer } from './offers.service.js';
-import { WAITING_ORDERS_KEY } from './surge.js';
+import { WAITING_ORDERS_KEY } from './waiting.js';
 
 const BATCH = 500;
 

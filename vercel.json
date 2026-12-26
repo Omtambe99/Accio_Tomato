@@ -3,30 +3,5 @@
   "framework": "container",
   "regions": [
     "sin1"
-  ],
-  "daemons": {
-    "dispatcher": {
-      "root": ".",
-      "entrypoint": "Dockerfile",
-      "command": [
-        "node",
-        "dist/worker.js"
-      ],
-      "instances": {
-        "sin1": 1
-      },
-      "resources": {
-        "requests": {
-          "memory": "1Gi"
-        }
-      },
-      "livenessProbe": {
-        "httpGet": {
-          "port": 3000,
-          "path": "/"
-        },
-        "initialDelaySeconds": 10
-      }
-    }
-  }
+  ]
 }

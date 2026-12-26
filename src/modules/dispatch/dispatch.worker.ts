@@ -10,7 +10,7 @@ import { dispatchOrder } from './dispatch.service.js';
 import { expireOffer } from './offers.service.js';
 
 const RETRY_BASE_MS = 1_000;
-const RETRY_MAX_MS = 4_000;
+const retryLimitMs = (waitedMs: number) => (waitedMs < 120_000 ? 4_000 : waitedMs < 600_000 ? 15_000 : 120_000);
 const SWEEP_MS = 5_000;
 
 /** Starts dispatching in this process. Returns a function that finishes running jobs and stops. */
@@ -20,8 +20,9 @@ export function startDispatchWorkers(): () => Promise<void> {
     async (job, token) => {
       if ((await dispatchOrder(job.data.orderId)) !== 'no-rider') return;
       // Try again in 1 s, 2 s, then every 4 s, until a rider is free or the order is cancelled.
+      // Orders that have waited for long are tried less often, so forgotten ones cost little.
       // The random part spreads out orders that became READY together, so they do not retry in step.
-      const wait = Math.min(RETRY_MAX_MS, RETRY_BASE_MS * 2 ** (job.attemptsStarted - 1)) * (0.75 + Math.random() / 2);
+      const wait = Math.min(retryLimitMs(Date.now() - job.timestamp), RETRY_BASE_MS * 2 ** Math.min(20, job.attemptsStarted - 1)) * (0.75 + Math.random() / 2);
       await job.moveToDelayed(Date.now() + Math.round(wait), token);
       throw new DelayedError();
     },

@@ -4,6 +4,7 @@ import { logger } from './common/logger.js';
 import { env } from './config/env.js';
 import { onShutdown, prepare } from './lifecycle.js';
 import { startDispatchWorkers } from './modules/dispatch/dispatch.worker.js';
+import { stopOnDemandWorker } from './modules/dispatch/worker.ondemand.js';
 import { attachWebSocket } from './modules/tracking/tracking.ws.js';
 
 await prepare();
@@ -14,7 +15,7 @@ server.on('error', (err) => {
   logger.fatal({ err }, 'server error');
   process.exit(1);
 });
-const stopWorkers = env.RUN_WORKERS ? startDispatchWorkers() : undefined;
+const stopWorkers = env.RUN_WORKERS === 'true' ? startDispatchWorkers() : undefined;
 // Longer than the 60 s that load balancers usually keep a connection, so they never reuse a closed one.
 server.keepAliveTimeout = 65_000;
 server.headersTimeout = 66_000;
@@ -24,6 +25,7 @@ server.listen({ port: env.PORT, backlog: 4096 }, () =>
 );
 
 onShutdown(async () => {
+  stopOnDemandWorker();
   const closed = new Promise((resolve) => server.close(resolve));
   closeWebSockets();
   // Tracking streams never end by themselves, so after a moment for normal requests, cut them.

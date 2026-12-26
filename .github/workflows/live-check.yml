@@ -1,0 +1,26 @@
+name: Live check
+
+# Runs one order through the live app every day. GitHub emails the owner if it fails.
+# It also keeps the free databases from being treated as unused.
+on:
+  schedule:
+    - cron: '30 3 * * *' # 9:00 AM in India
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  smoke:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci
+      - run: cp .env.example .env && npm run smoke
+        env:
+          BASE_URL: https://tomato-live-sage.vercel.app

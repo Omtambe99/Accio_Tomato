@@ -1,12 +1,77 @@
 # Architecture
 
-This document answers the walkthrough questions. [PLAN.md](PLAN.md) has the schema, the Redis keys and the edge-case matrix.
+This document has the overall design, the data model, the answers to the walkthrough questions and the trade-offs. [PLAN.md](PLAN.md) has the Redis keys and the edge-case matrix.
+
+## Overview
+
+```mermaid
+flowchart LR
+  C[Customer] & R[Restaurant] & D[Rider] & P[Payment provider] --> API[Express API]
+  API -->|orders, offers, payments| PG[(PostgreSQL)]
+  API -->|pings: GEO and heartbeats| RD[(Redis)]
+  API -->|order is READY| Q[[BullMQ]]
+  Q --> W[Dispatch and timeout workers]
+  W -->|offers| PG
+  W -->|nearest online riders| RD
+  RD -->|pub/sub| T[SSE and WebSocket]
+  T --> C
+```
+
+Postgres is the source of truth. Redis holds what is written often or can be rebuilt: positions, queues, rate limits and events.
+
+## Data model
+
+```mermaid
+erDiagram
+  users ||--o{ orders : "places, cooks or carries"
+  users ||--o{ dispatch_offers : "is offered"
+  orders ||--o{ dispatch_offers : "is offered to riders"
+  orders ||--o{ processed_webhooks : "is paid by"
+  users {
+    uuid id PK
+    text email UK
+    text role "customer, restaurant, rider, admin"
+    int capacity
+    int active_load "0 to capacity"
+    float lat
+    float lng
+  }
+  orders {
+    uuid id PK
+    uuid customer_id FK
+    uuid restaurant_id FK
+    uuid rider_id FK "empty until assigned"
+    text status "PLACED to DELIVERED, or CANCELLED"
+    text payment_status "PENDING, PAID, FAILED"
+    numeric total
+    jsonb items
+    text idempotency_key UK
+    numeric surge_multiplier
+    uuid batch_group_id
+    jsonb status_history
+  }
+  dispatch_offers {
+    uuid id PK
+    uuid order_id FK
+    uuid rider_id FK
+    text status "PENDING, ACCEPTED, EXPIRED, DECLINED, CANCELLED"
+    timestamptz expires_at
+    int attempt_number
+  }
+  processed_webhooks {
+    text event_id PK
+    uuid order_id FK
+    jsonb payload
+  }
+```
+
+The full definition, with every constraint and index, is in [src/db/migrations](src/db/migrations). Each order also stores a timestamp for every status, which the delay classifier reads.
 
 ## 1. How do we prevent double assignment and capacity overflow?
 
 Postgres decides. Redis and BullMQ only make it fast, so losing or repeating anything in them cannot produce a wrong assignment.
 
-**Dispatch never runs in the HTTP request.** `POST /api/orders/:id/status` commits `READY`, then queues a BullMQ job. A worker in the same process picks the rider. The job id contains the order and the number of offers made so far, so queueing the same step twice does nothing.
+**Dispatch never runs in the request that changes the order.** `POST /api/orders/:id/status` commits `READY`, queues a BullMQ job and answers. A separate worker picks the rider. The job id contains the order and the number of offers made so far, so queueing the same step twice does nothing.
 
 **Accepting is one transaction with three row locks** ([offers.service.ts](src/modules/dispatch/offers.service.ts)):
 
@@ -141,7 +206,19 @@ The web servers and workers hold no state, so each can be added separately: web 
 5. Old orders in monthly partitions, so the active tables stay small.
 6. Alerts on queue length, time from `READY` to the first offer, 503 responses and failed payments.
 
-## 7. What do we give up?
+## 7. How does dispatch run on a host that pauses idle servers?
+
+The live app runs on Vercel, which pauses a server when it has no open requests. An always-on worker would avoid that, but it would use up the free plans of Vercel and Neon in about 17 days a month. So the live app starts its worker on demand ([worker.ondemand.ts](src/modules/dispatch/worker.ondemand.ts)):
+
+1. When a dispatch job is queued and no worker runs, the app calls its own protected route. That request stays open and runs the BullMQ workers.
+2. A lease in Redis, renewed every 2 seconds, makes sure that only one worker runs.
+3. The worker stops 15 seconds after the last work. It also stops when no rider is online and no offer is open, because then nothing can happen.
+4. After 4 minutes it hands over to a new request, before the host would end it.
+5. Pings and offer polls start it again if orders are still waiting.
+
+The queue, the locks and the 30-second timeout are the same in every mode.
+
+## 8. Trade-offs
 
 - The API and the tracking gateway share one process, so they scale together.
 - Pub/sub does not store events. A client that reconnects gets a new snapshot, not the events it missed.

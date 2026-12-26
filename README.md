@@ -19,7 +19,39 @@ flowchart LR
   T --> C
 ```
 
-The API, the workers and the tracking gateway run in one process. The workers can also run apart from it, as they do in the live deployment.
+The API, the workers and the tracking gateway are one deployable.
+
+## Feature status
+
+| Area | Status | Where |
+| --- | --- | --- |
+| M1 Auth, roles, validation, one error format | Done | `src/modules/auth`, `src/common` |
+| M2 Order state machine, idempotent creation | Done | `src/modules/orders` |
+| M3 Rider locations, offline after 60 seconds | Done | `src/modules/riders` |
+| M4 Dispatch with 30-second offers, safe under parallel load | Done | `src/modules/dispatch` |
+| M5 Live tracking with an ETA (SSE and WebSocket) | Done | `src/modules/tracking` |
+| M6 Signed payment webhook | Done. A repeated event returns 200 and changes nothing; forged and old ones get 401 | `src/modules/payments` |
+| M7 AI support with tool calls, delay reasons | Done. Gemini, then Groq, then templates | `src/modules/support` |
+| G1 Race tests, G2 simulator | Done | `tests/dispatch-races.test.ts`, `scripts/simulate.ts` |
+| Bonus: batching, surge, rate limiting | Done. The live app limits sign-in and support questions only | `src/modules/dispatch`, `src/middlewares` |
+| Refunds, menus, restaurant opening hours | Not built | |
+
+## Test logins
+
+These accounts exist on the live app. The password for all three is `tomato-demo-2026`.
+
+| Role | Email |
+| --- | --- |
+| Customer | `customer@tomato.example` |
+| Restaurant | `restaurant@tomato.example` |
+| Rider (carries 2 orders) | `rider@tomato.example` |
+
+They are public and have no admin rights. On your own server, `npm run seed:demo` creates them. `POST /api/eval/actors` creates as many fresh test users as you need, with tokens.
+
+```sh
+curl -X POST https://tomato-live-sage.vercel.app/api/auth/login -H "Content-Type: application/json" \
+  -d '{"email":"customer@tomato.example","password":"tomato-demo-2026"}'
+```
 
 ## Run it
 
@@ -103,7 +135,8 @@ The SSE stream closes after `DELIVERED` or `CANCELLED`. `EventSource` reconnects
 | `PAYMENT_WEBHOOK_SECRET` | `whsec_aiopen_r2_test` | Public test value. Change it if real payments are involved |
 | `WEBHOOK_TOLERANCE_SEC` | `300` | Accepted age of a signature |
 | `OFFER_TIMEOUT_MS` | `30000` | How long a rider has to accept |
-| `RUN_WORKERS` | `true` | Set it to `false` when `npm run start:worker` runs dispatch in its own process |
+| `RUN_WORKERS` | `true` | `false` when `npm run start:worker` runs dispatch in its own process. `on-demand` runs it only while there is work |
+| `PUBLIC_URL` | none | The app's own address. Needed for `on-demand`, because the app calls itself |
 | `DATABASE_URL_UNPOOLED` | none | Direct address for migrations, when `DATABASE_URL` goes through a transaction pooler |
 | `MAX_DB_QUEUE` | `1000` | Waiting requests above which new orders get a `503` |
 | `DISPATCH_CONCURRENCY` | `10` | Orders dispatched at the same time per instance |
@@ -133,21 +166,23 @@ BASE_URL=https://your-app.example.com npm run simulate
 
 Every push also runs the tests, starts the whole stack with Docker Compose, and runs the smoke test and a spike against it ([workflow](.github/workflows/ci.yml)).
 
+Once a day, [another workflow](.github/workflows/live-check.yml) runs the smoke test against the live app.
+
 ## Deploy it
 
 ### Vercel (the live deployment)
 
-[vercel.json](vercel.json) runs the `Dockerfile` twice in Singapore: as the web server, and as a daemon that runs `dist/worker.js`. Vercel stops an idle web server, so dispatch cannot live there.
+[vercel.json](vercel.json) runs the `Dockerfile` as a web server in Singapore. Vercel pauses an idle server, and an always-on worker would use up the free plans of Vercel and Neon in about 17 days a month. So dispatch runs on demand: the first `READY` order starts it, and it stops about 15 seconds after the last work. [ARCHITECTURE.md](ARCHITECTURE.md) explains how.
 
 1. Create a project, then add Neon (Postgres) and Upstash (Redis) from the Vercel Marketplace, both in `sin1`. They set `DATABASE_URL`, `DATABASE_URL_UNPOOLED` and `REDIS_URL`.
-2. Set `PORT=3000`, `RUN_WORKERS=false`, `ENABLE_EVAL_HOOKS=true`, `TRUST_PROXY=1` and a random `JWT_SECRET`.
-3. Run `vercel deploy --prod`.
+2. Set `PORT=3000`, `RUN_WORKERS=on-demand`, `PUBLIC_URL` (the production address), `ENABLE_EVAL_HOOKS=true`, `TRUST_PROXY=1` and a random `JWT_SECRET`.
+3. Run `vercel deploy --prod`, then `BASE_URL=<address> npm run seed:demo`.
 
 The live app sets `RATE_LIMIT_MAX_PER_MIN=0` to save Redis commands on Upstash's free plan. Sign-in and support questions are still limited. Vercel closes SSE and WebSocket connections at its maximum duration, so clients must reconnect.
 
 ### Any other container host
 
-The app is one container that also runs the workers, so it must stay running. Hosts that stop idle containers stop dispatch too.
+The app is one container that also runs the workers, so it must stay running. On a host that stops idle containers, use `RUN_WORKERS=on-demand`.
 
 1. Create a PostgreSQL 16 database (for example on Neon, Render or Railway) and a Redis 7 instance.
 2. Create a web service from this repository's `Dockerfile` on Render, Railway or Fly.io.
@@ -159,3 +194,15 @@ Check two things about Redis:
 
 - **Eviction policy:** it must be `noeviction`. Otherwise a full Redis drops queued jobs.
 - **Billing per command:** BullMQ polls even when idle. Upstash [recommends a fixed plan](https://upstash.com/docs/redis/integrations/bullmq) for it.
+
+## AI usage log
+
+| Part | Who did it |
+| --- | --- |
+| Tech stack, module layout, schema, endpoint contracts, state machine rules, dispatch and webhook design | Specified by the repository owner in three long written prompts |
+| Code, SQL, tests, scripts, start page and documentation | Written by Claude (Anthropic), working in Claude Code on the owner's computer, from those prompts |
+| Changes to the design found while building, such as locking the order before the offer to avoid a deadlock | Proposed and made by Claude, reported to the owner |
+| Running the tests, load simulations and deployment | Claude, with accounts and approvals from the owner |
+| Choice of host, AI providers, free plans and what to publish | The repository owner |
+
+At run time, the app itself uses Gemini and Groq for `POST /api/support/ask` only. They phrase answers from tool results. They never write to the database, and the status, ETA and delay fields never come from them.

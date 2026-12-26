@@ -1,4 +1,5 @@
 import { randomUUID } from 'node:crypto';
+import { fileURLToPath } from 'node:url';
 import cookieParser from 'cookie-parser';
 import express, { type Express } from 'express';
 import swaggerUi from 'swagger-ui-express';
@@ -9,6 +10,8 @@ import { env } from './config/env.js';
 import { redis } from './config/redis.js';
 import { buildOpenApi } from './docs/openapi.js';
 import { authRouter } from './modules/auth/auth.routes.js';
+import { onDemandWorker } from './modules/dispatch/worker.ondemand.js';
+import { WORKER_PATH } from './modules/dispatch/worker.wake.js';
 import { evalRouter } from './modules/eval/eval.routes.js';
 import { ordersRouter } from './modules/orders/orders.routes.js';
 import { paymentsRouter } from './modules/payments/payments.routes.js';
@@ -35,6 +38,10 @@ export function createApp({ evalHooks = env.ENABLE_EVAL_HOOKS } = {}): Express {
   app.use(express.json());
   app.use(cookieParser());
 
+  app.get('/', (_req, res) => {
+    res.sendFile(fileURLToPath(new URL('./home/index.html', import.meta.url)));
+  });
+
   app.get('/health', async (_req, res) => {
     const [postgres, redisCheck] = await Promise.allSettled([pool.query('SELECT 1'), redis.ping()]);
     const checks = { postgres: postgres.status === 'fulfilled', redis: redisCheck.status === 'fulfilled' };
@@ -52,6 +59,7 @@ export function createApp({ evalHooks = env.ENABLE_EVAL_HOOKS } = {}): Express {
   app.use('/api/orders', ordersRouter());
   app.use('/api/riders', ridersRouter());
   app.use('/api/support', supportRouter());
+  if (env.RUN_WORKERS === 'on-demand') app.post(WORKER_PATH, onDemandWorker);
   if (evalHooks) app.use('/api/eval', evalRouter());
 
   app.use(notFoundHandler);
