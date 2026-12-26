@@ -23,6 +23,7 @@ const ERRORS: Record<number, string> = {
   409: 'Conflicts with the current state',
   422: 'Valid, but does not match the order',
   429: 'Too many requests',
+  503: 'Very busy; try again after `Retry-After`',
 };
 const errors = (...codes: number[]) => Object.fromEntries(codes.map((c) => [c, ok(ERRORS[c]!, ref('Error'))]));
 
@@ -111,7 +112,7 @@ export function buildOpenApi({ evalHooks }: { evalHooks: boolean }) {
           responses: {
             200: ok('This key was already used; the first order', ref('Order')),
             201: ok('Created', ref('Order')),
-            ...errors(400, 401, 403, 404, 429),
+            ...errors(400, 401, 403, 404, 429, 503),
           },
         },
       },

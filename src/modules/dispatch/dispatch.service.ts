@@ -1,19 +1,21 @@
 import { afterCommit } from '../../common/background.js';
 import { pool, withTransaction } from '../../config/db.js';
 import { env } from '../../config/env.js';
+import { redis } from '../../config/redis.js';
 import type { OrderRow } from '../orders/orders.service.js';
-import { type Candidate, findCandidates, rankCandidates } from './candidates.js';
+import { type Candidate, findNearbyRiders, loadCandidates, rankCandidates } from './candidates.js';
 import { scheduleOfferTimeout } from './dispatch.queue.js';
 import {
   addWaitingOrder,
-  countWaitingOrders,
+  currentSurge,
   removeWaitingOrder,
   surgeMultiplier,
-  surgeScore,
   ZONE_RADIUS_KM,
 } from './surge.js';
 
 const RADII_KM = [ZONE_RADIUS_KM, 6, 12, 25];
+const FIRST_GROUP = 25;
+const CLAIM_MS = 2_000;
 
 export type DispatchResult = 'offered' | 'no-rider' | 'not-needed';
 
@@ -63,6 +65,39 @@ async function tryOffer(
   return 'offered';
 }
 
+/**
+ * Offers the order to the first rider in the list who is still as available as when they were read.
+ *
+ * Many orders dispatched together all want the same nearest riders. A short claim in Redis sends
+ * them to different riders at once instead of queueing on one rider's row lock. It only saves time:
+ * the locks in `tryOffer` decide.
+ */
+async function offerToFirst(
+  orderId: string,
+  riders: Candidate[],
+  multiplier: number,
+): Promise<Exclude<DispatchResult, 'no-rider'> | null> {
+  const claimed: Candidate[] = [];
+  for (const rider of riders) {
+    const key = `dispatch:claim:${rider.id}`;
+    if (!(await redis.set(key, orderId, 'PX', CLAIM_MS, 'NX'))) {
+      claimed.push(rider);
+      continue;
+    }
+    try {
+      const result = await tryOffer(orderId, rider, multiplier);
+      if (result !== 'rider-changed') return result;
+    } finally {
+      await redis.del(key);
+    }
+  }
+  for (const rider of claimed) {
+    const result = await tryOffer(orderId, rider, multiplier);
+    if (result !== 'rider-changed') return result;
+  }
+  return null;
+}
+
 /** Finds the best available rider for a READY order and offers it to them. */
 export async function dispatchOrder(orderId: string): Promise<DispatchResult> {
   const { rows } = await pool.query<OrderRow>('SELECT * FROM orders WHERE id = $1', [orderId]);
@@ -76,20 +111,22 @@ export async function dispatchOrder(orderId: string): Promise<DispatchResult> {
     dropoff: { lat: order.dropoff_lat, lng: order.dropoff_lng },
   };
   await addWaitingOrder(orderId, trip.pickup);
-
-  const inZone = await findCandidates(orderId, trip.pickup, ZONE_RADIUS_KM);
-  const freeInZone = inZone.filter((c) => c.commitments === 0).length;
-  const score = surgeScore(await countWaitingOrders(trip.pickup), freeInZone);
+  const score = await currentSurge(trip.pickup);
   const multiplier = surgeMultiplier(score);
 
   // Under surge, start wider: a free rider a little further away beats batching onto a busy one.
   for (const radius of score > 1 ? RADII_KM.slice(1) : RADII_KM) {
-    const candidates =
-      radius === ZONE_RADIUS_KM ? inZone : await findCandidates(orderId, trip.pickup, radius);
-    for (const rider of rankCandidates(candidates, trip)) {
-      const result = await tryOffer(orderId, rider, multiplier);
-      if (result !== 'rider-changed') return result;
+    const nearby = await findNearbyRiders(trip.pickup, radius);
+    const busy: Candidate[] = [];
+    // Riders are loaded in growing groups, nearest first, because a free one is usually close by.
+    for (let from = 0, size = FIRST_GROUP; from < nearby.length; from += size, size *= 4) {
+      const ranked = rankCandidates(await loadCandidates(orderId, nearby.slice(from, from + size)), trip);
+      busy.push(...ranked.filter((c) => c.commitments > 0));
+      const result = await offerToFirst(orderId, ranked.filter((c) => c.commitments === 0), multiplier);
+      if (result) return result;
     }
+    const result = await offerToFirst(orderId, busy, multiplier);
+    if (result) return result;
   }
   return 'no-rider';
 }

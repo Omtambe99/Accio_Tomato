@@ -13,8 +13,26 @@ type CallOptions = { token?: string; body?: object | string; headers?: Record<st
 
 export const sleep = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms));
 
+/**
+ * Tries again when the connection is refused, as an app on a phone would. Windows accepts only about
+ * 200 waiting connections whatever the server asks for, so a local spike reaches that limit first.
+ */
+export const refused = { count: 0 };
+async function connect(url: string, init: RequestInit): Promise<Response> {
+  for (let attempt = 1; ; attempt++) {
+    try {
+      return await fetch(url, init);
+    } catch (err) {
+      const code = err instanceof Error ? (err.cause as { code?: string } | undefined)?.code : undefined;
+      if (code !== 'ECONNREFUSED' || attempt === 6) throw err;
+      refused.count++;
+      await sleep(50 * 2 ** attempt * Math.random());
+    }
+  }
+}
+
 export async function call(method: string, path: string, { token, body, headers }: CallOptions = {}): Promise<Reply> {
-  const res = await fetch(BASE + path, {
+  const res = await connect(BASE + path, {
     method,
     headers: {
       'Content-Type': 'application/json',

@@ -20,8 +20,9 @@ export function startDispatchWorkers(): () => Promise<void> {
     async (job, token) => {
       if ((await dispatchOrder(job.data.orderId)) !== 'no-rider') return;
       // Try again in 1 s, 2 s, then every 4 s, until a rider is free or the order is cancelled.
-      const wait = Math.min(RETRY_MAX_MS, RETRY_BASE_MS * 2 ** (job.attemptsStarted - 1));
-      await job.moveToDelayed(Date.now() + wait, token);
+      // The random part spreads out orders that became READY together, so they do not retry in step.
+      const wait = Math.min(RETRY_MAX_MS, RETRY_BASE_MS * 2 ** (job.attemptsStarted - 1)) * (0.75 + Math.random() / 2);
+      await job.moveToDelayed(Date.now() + Math.round(wait), token);
       throw new DelayedError();
     },
     { connection: redisBullmq, concurrency: env.DISPATCH_CONCURRENCY },

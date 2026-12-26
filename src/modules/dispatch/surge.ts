@@ -1,6 +1,8 @@
+import { pool } from '../../config/db.js';
 import { redis } from '../../config/redis.js';
 import type { Coords } from '../../utils/geo.js';
 import { geoIndexLat } from '../riders/riders.store.js';
+import { findNearbyRiders } from './candidates.js';
 
 /** Pickup points of READY orders that still need a rider. */
 export const WAITING_ORDERS_KEY = 'orders:waiting:geo';
@@ -15,7 +17,7 @@ export async function removeWaitingOrder(id: string): Promise<void> {
   await redis.zrem(WAITING_ORDERS_KEY, id);
 }
 
-export async function countWaitingOrders(center: Coords): Promise<number> {
+async function countWaitingOrders(center: Coords): Promise<number> {
   const ids = (await redis.call(
     'GEOSEARCH', WAITING_ORDERS_KEY, 'FROMLONLAT', center.lng, geoIndexLat(center.lat),
     'BYRADIUS', ZONE_RADIUS_KM, 'km',
@@ -29,4 +31,30 @@ export const surgeScore = (waitingOrders: number, freeRiders: number) => waiting
 /** Recorded on the order for reporting: 1.0 without surge, rising to 2.0. */
 export function surgeMultiplier(score: number): number {
   return Math.round(Math.min(MAX_MULTIPLIER, Math.max(1, 1 + (score - 1) / 4)) * 100) / 100;
+}
+
+const CACHE_MS = 2_000;
+const cache = new Map<string, { score: Promise<number>; expiresAt: number }>();
+
+async function measure(center: Coords): Promise<number> {
+  const [waiting, riders] = await Promise.all([countWaitingOrders(center), findNearbyRiders(center, ZONE_RADIUS_KM)]);
+  const { rows } = await pool.query<{ free: number }>(
+    'SELECT count(*)::int AS free FROM users WHERE id = ANY($1) AND active_load = 0',
+    [riders.map((r) => r.id)],
+  );
+  return surgeScore(waiting, rows[0]!.free);
+}
+
+/** The surge score around a point. Orders within about 1 km of each other share it for 2 seconds. */
+export function currentSurge(center: Coords): Promise<number> {
+  const now = Date.now();
+  for (const [key, entry] of cache) if (entry.expiresAt <= now) cache.delete(key);
+  const key = `${center.lat.toFixed(2)}:${center.lng.toFixed(2)}`;
+  let entry = cache.get(key);
+  if (!entry) {
+    entry = { score: measure(center), expiresAt: now + CACHE_MS };
+    cache.set(key, entry);
+    entry.score.catch(() => cache.delete(key));
+  }
+  return entry.score;
 }

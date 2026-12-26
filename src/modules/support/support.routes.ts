@@ -1,5 +1,6 @@
 import { Router } from 'express';
 import { validated } from '../../common/validate.js';
+import { shedWhenBusy } from '../../middlewares/loadShedding.js';
 import { supportLimit } from '../../middlewares/rateLimiter.js';
 import { currentUser, requireAuth } from '../auth/auth.middleware.js';
 import { askSchema } from './support.schema.js';
@@ -11,6 +12,7 @@ export function supportRouter(): Router {
     '/ask',
     requireAuth('customer', 'admin'),
     supportLimit,
+    shedWhenBusy,
     validated({ body: askSchema }, async (req, res, { body }) => {
       res.json(await askSupport(body, currentUser(req)));
     }),

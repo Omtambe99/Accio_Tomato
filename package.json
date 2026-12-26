@@ -18,6 +18,7 @@
     "test": "vitest run",
     "smoke": "tsx --env-file=.env scripts/smoke.ts",
     "simulate": "tsx --env-file=.env scripts/simulate.ts",
+    "spike": "tsx --env-file=.env scripts/spike.ts",
     "infra:docker": "docker compose up -d --wait postgres redis",
     "infra:local": "powershell -ExecutionPolicy Bypass -File scripts/local-infra.ps1"
   },

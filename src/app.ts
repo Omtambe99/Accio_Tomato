@@ -1,3 +1,4 @@
+import { randomUUID } from 'node:crypto';
 import cookieParser from 'cookie-parser';
 import express, { type Express } from 'express';
 import swaggerUi from 'swagger-ui-express';
@@ -20,10 +21,13 @@ export function createApp({ evalHooks = env.ENABLE_EVAL_HOOKS } = {}): Express {
   app.set('trust proxy', env.TRUST_PROXY);
 
   app.use((req, res, next) => {
+    // The id a proxy already chose, or a new one, so one request can be found in all logs.
+    const requestId = req.get('x-vercel-id') ?? randomUUID();
+    res.set('X-Request-Id', requestId);
     const startedAt = performance.now();
     res.on('finish', () => {
       const ms = Math.round(performance.now() - startedAt);
-      logger.info({ method: req.method, path: req.originalUrl.split('?')[0], status: res.statusCode, ms }, 'request');
+      logger.info({ method: req.method, path: req.originalUrl.split('?')[0], status: res.statusCode, ms, requestId }, 'request');
     });
     next();
   });

@@ -1,6 +1,7 @@
 import { Router } from 'express';
 import { ValidationError } from '../../common/errors.js';
 import { idParams, validated } from '../../common/validate.js';
+import { shedWhenBusy } from '../../middlewares/loadShedding.js';
 import { actorLimit } from '../../middlewares/rateLimiter.js';
 import { currentUser, requireAuth, tokenFromQuery } from '../auth/auth.middleware.js';
 import { trackOrder } from '../tracking/tracking.sse.js';
@@ -14,6 +15,7 @@ export function ordersRouter(): Router {
     '/',
     requireAuth('customer', 'admin'),
     actorLimit,
+    shedWhenBusy,
     validated({ body: createOrderSchema }, async (req, res, { body }) => {
       const key = idempotencyKeySchema.safeParse(req.get('idempotency-key'));
       if (!key.success) {
@@ -26,12 +28,13 @@ export function ordersRouter(): Router {
     }),
   );
 
-  router.get('/:id/track', tokenFromQuery, requireAuth(), actorLimit, trackOrder);
+  router.get('/:id/track', tokenFromQuery, requireAuth(), actorLimit, shedWhenBusy, trackOrder);
 
   router.get(
     '/:id',
     requireAuth(),
     actorLimit,
+    shedWhenBusy,
     validated({ params: idParams }, async (req, res, { params }) => {
       res.json(await getOrder(params.id, currentUser(req)));
     }),

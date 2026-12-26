@@ -59,18 +59,29 @@ export function rankCandidates(candidates: Candidate[], trip: Trip): Candidate[]
   ];
 }
 
-type RiderRow = { id: string; capacity: number; commitments: number; stops: Stop[] };
+export type NearbyRider = { id: string; distanceKm: number; position: Coords };
 
-/** Online riders within the radius who were not recently excluded from this order. */
-export async function findCandidates(orderId: string, center: Coords, radiusKm: number): Promise<Candidate[]> {
+/** Online riders within the radius, nearest first. Reads Redis only. */
+export async function findNearbyRiders(center: Coords, radiusKm: number): Promise<NearbyRider[]> {
   const found = (await redis.call(
     'GEOSEARCH', RIDERS_GEO_KEY, 'FROMLONLAT', center.lng, geoIndexLat(center.lat),
     'BYRADIUS', radiusKm, 'km', 'ASC', 'COUNT', MAX_CANDIDATES, 'WITHCOORD', 'WITHDIST',
   )) as [id: string, distance: string, position: [lng: string, lat: string]][];
   const online = await filterOnline(found.map(([id]) => id));
-  const nearby = found.filter(([id]) => online.has(id));
-  if (nearby.length === 0) return [];
+  return found
+    .filter(([id]) => online.has(id))
+    .map(([id, distance, [lng, lat]]) => ({
+      id,
+      distanceKm: Number(distance),
+      position: { lat: Number(lat), lng: Number(lng) },
+    }));
+}
 
+type RiderRow = Pick<Candidate, 'id' | 'capacity' | 'commitments' | 'stops'>;
+
+/** Adds each rider's current orders, and drops riders recently excluded from this order. */
+export async function loadCandidates(orderId: string, nearby: NearbyRider[]): Promise<Candidate[]> {
+  if (nearby.length === 0) return [];
   const { rows } = await pool.query<RiderRow>(
     `SELECT u.id, u.capacity, u.active_load + count(*) FILTER (WHERE s.offered)::int AS commitments,
             COALESCE(jsonb_agg(jsonb_build_object(
@@ -93,11 +104,11 @@ export async function findCandidates(orderId: string, center: Coords, radiusKm: 
          WHERE x.order_id = $2 AND x.rider_id = u.id AND x.status IN ('EXPIRED', 'DECLINED')
            AND x.responded_at > now() - $3::interval)
      GROUP BY u.id`,
-    [nearby.map(([id]) => id), orderId, EXCLUDED_FOR],
+    [nearby.map((r) => r.id), orderId, EXCLUDED_FOR],
   );
   const riders = new Map(rows.map((r) => [r.id, r]));
-  return nearby.flatMap(([id, distance, [lng, lat]]) => {
-    const rider = riders.get(id);
-    return rider ? [{ ...rider, distanceKm: Number(distance), position: { lat: Number(lat), lng: Number(lng) } }] : [];
+  return nearby.flatMap((n) => {
+    const rider = riders.get(n.id);
+    return rider ? [{ ...n, ...rider }] : [];
   });
 }

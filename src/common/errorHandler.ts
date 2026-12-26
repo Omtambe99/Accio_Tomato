@@ -1,6 +1,10 @@
 import type { ErrorRequestHandler, RequestHandler } from 'express';
+import { overloaded } from '../middlewares/loadShedding.js';
 import { AppError, NotFoundError } from './errors.js';
 import { logger } from './logger.js';
+
+/** What pg-pool throws when it could not hand out a connection. It has no error code. */
+const POOL_TIMEOUT = 'timeout exceeded when trying to connect';
 
 export const notFoundHandler: RequestHandler = (req) => {
   throw new NotFoundError(`No route for ${req.method} ${req.path}`, 'ROUTE_NOT_FOUND');
@@ -21,6 +25,11 @@ function fromHttpError(err: unknown): AppError | null {
 export const errorHandler: ErrorRequestHandler = (err, req, res, next) => {
   if (res.headersSent) return next(err);
   let appError = err instanceof AppError ? err : fromHttpError(err);
+  if (!appError && err instanceof Error && err.message === POOL_TIMEOUT) {
+    logger.warn({ method: req.method, path: req.path }, 'no database connection became free in time');
+    res.set('Retry-After', '1');
+    appError = overloaded();
+  }
   if (!appError) {
     logger.error({ err, method: req.method, path: req.path }, 'unhandled error');
     appError = new AppError(500, 'INTERNAL_ERROR', 'Something went wrong');

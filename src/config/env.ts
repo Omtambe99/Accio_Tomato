@@ -23,7 +23,10 @@ const envSchema = z
     PORT: z.coerce.number().int().min(0).max(65535).default(3000),
     LOG_LEVEL: z.enum(['fatal', 'error', 'warn', 'info', 'debug', 'trace', 'silent']).default('info'),
     DATABASE_URL: z.string().min(1),
+    /** A direct address for migrations, when DATABASE_URL goes through a transaction pooler. */
+    DATABASE_URL_UNPOOLED: optionalSecret,
     DB_POOL_MAX: z.coerce.number().int().min(1).default(20),
+    MAX_DB_QUEUE: z.coerce.number().int().min(1).default(1000),
     REDIS_URL: z.string().min(1),
     JWT_SECRET: z.string().min(32),
     JWT_EXPIRES_IN_SECONDS: z.coerce.number().int().positive().default(7 * 24 * 3600),
@@ -47,11 +50,7 @@ const envSchema = z
     message: 'The example secret is public. Set a private one in production.',
   });
 
-const parsed = envSchema.safeParse({
-  ...process.env,
-  // Neon's default address goes through a transaction pooler, which breaks the migration lock.
-  DATABASE_URL: process.env.DATABASE_URL_UNPOOLED || process.env.DATABASE_URL,
-});
+const parsed = envSchema.safeParse(process.env);
 if (!parsed.success) {
   throw new Error(`Invalid environment (see .env.example):\n${z.prettifyError(parsed.error)}`);
 }

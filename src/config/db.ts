@@ -10,7 +10,6 @@ export const pool = new pg.Pool({
   connectionString: env.DATABASE_URL,
   max: env.DB_POOL_MAX,
   connectionTimeoutMillis: 10_000,
-  options: '-c timezone=UTC',
 });
 
 // Without a listener, an idle connection dropping would crash the process.

@@ -9,7 +9,7 @@ const FORCE_EXIT_MS = 10_000;
 
 /** What every process does before it starts working. */
 export async function prepare(): Promise<void> {
-  await runMigrations(env.DATABASE_URL);
+  await runMigrations(env.DATABASE_URL_UNPOOLED ?? env.DATABASE_URL);
 }
 
 /** On SIGTERM or SIGINT, runs `stop`, then closes the shared connections and exits. */

@@ -1,6 +1,7 @@
 import { type Response, Router } from 'express';
 import { validated } from '../../common/validate.js';
 import { env } from '../../config/env.js';
+import { shedWhenBusy } from '../../middlewares/loadShedding.js';
 import { rateLimiter } from '../../middlewares/rateLimiter.js';
 import { callerIfAny, currentUser, requireAuth } from './auth.middleware.js';
 import { loginSchema, registerSchema } from './auth.schema.js';
@@ -25,6 +26,7 @@ export function authRouter(): Router {
   router.post(
     '/register',
     limit,
+    shedWhenBusy,
     validated({ body: registerSchema }, async (req, res, { body }) => {
       sendSession(res, 201, await register(body, callerIfAny(req)));
     }),
@@ -33,6 +35,7 @@ export function authRouter(): Router {
   router.post(
     '/login',
     limit,
+    shedWhenBusy,
     validated({ body: loginSchema }, async (_req, res, { body }) => {
       sendSession(res, 200, await login(body));
     }),

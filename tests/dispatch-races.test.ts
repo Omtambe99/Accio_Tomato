@@ -342,6 +342,7 @@ describe('batching and surge', () => {
     await redis.zrem('riders:geo', w.riders[0]!.id);
     const ids = await Promise.all(Array.from({ length: 4 }, () => readyOrder(w)));
     await until(async () => (await redis.zmscore('orders:waiting:geo', ...ids)).every((s) => s !== null));
+    await new Promise((resolve) => setTimeout(resolve, 2_100)); // the score is cached for 2 seconds
     await ping(w.riders[0]!, w.near).expect(200);
     const { order_id } = await until(async () => (await offersOf(w.riders[0]!))[0]);
     const { body } = await get(`/api/orders/${order_id}`, w.customer).expect(200);
