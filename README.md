@@ -101,13 +101,14 @@ The SSE stream closes after `DELIVERED` or `CANCELLED`. `EventSource` reconnects
 | `PAYMENT_WEBHOOK_SECRET` | `whsec_aiopen_r2_test` | Public test value. Change it if real payments are involved |
 | `WEBHOOK_TOLERANCE_SEC` | `300` | Accepted age of a signature |
 | `OFFER_TIMEOUT_MS` | `30000` | How long a rider has to accept |
+| `RUN_WORKERS` | `true` | Set it to `false` when `npm run start:worker` runs dispatch in its own process |
 | `DISPATCH_CONCURRENCY` | `10` | Orders dispatched at the same time per instance |
 | `RATE_LIMIT_MAX_PER_MIN` | `6000` | Per user. `0` turns a limit off |
 | `RATE_LIMIT_AUTH_PER_MIN` | `60` | Per IP address, for register and login |
 | `RATE_LIMIT_SUPPORT_PER_MIN` | `20` | Per user, for support questions |
 | `TRUST_PROXY` | `0` | Number of proxies in front of the app. Usually `1` on a hosting platform |
-| `GEMINI_API_KEY` | none | Without it, support answers come from templates over the same data. A value in the system environment counts too |
-| `GEMINI_MODEL` | `gemini-3.5-flash-lite` | |
+| `GEMINI_API_KEY`, `GEMINI_MODEL` | none, `gemini-3.5-flash-lite` | First AI provider for support answers. A key in the system environment counts too |
+| `GROQ_API_KEY`, `GROQ_MODEL` | none, `openai/gpt-oss-120b` | Second provider, used when Gemini fails or is out of quota. Without either, answers come from templates over the same data |
 | `ADMIN_EMAIL`, `ADMIN_PASSWORD` | none | For `npm run seed:admin`, which creates the first admin |
 | `JWT_EXPIRES_IN_SECONDS`, `DB_POOL_MAX`, `LOG_LEVEL` | `604800`, `20`, `info` | |
 
@@ -131,7 +132,7 @@ The app is one container that also runs the workers, so it must stay running. Ho
 
 1. Create a PostgreSQL 16 database (for example on Neon, Render or Railway) and a Redis 7 instance.
 2. Create a web service from this repository's `Dockerfile` on Render, Railway or Fly.io.
-3. Set `DATABASE_URL`, `REDIS_URL`, a random `JWT_SECRET`, `ENABLE_EVAL_HOOKS=true`, `PAYMENT_WEBHOOK_SECRET=whsec_aiopen_r2_test` and `TRUST_PROXY=1`. Add `GEMINI_API_KEY` if you have one.
+3. Set `DATABASE_URL`, `REDIS_URL`, a random `JWT_SECRET`, `ENABLE_EVAL_HOOKS=true`, `PAYMENT_WEBHOOK_SECRET=whsec_aiopen_r2_test` and `TRUST_PROXY=1`. Add `GEMINI_API_KEY` and `GROQ_API_KEY` if you have them.
 4. Use `/health` as the health check path. Migrations run at startup.
 5. Run the simulator against the public address.
 

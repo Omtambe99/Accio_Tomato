@@ -97,7 +97,7 @@ The model sees only what four tools return, and the tools read Postgres and Redi
 - `grounded_status`, `eta_seconds` and `delay_classification` come from the tools directly, never from the model.
 - The tools are bound to an order the caller may see. An order id chosen by the model is ignored, so a question cannot make it read somebody else's order.
 - The first turn must call a tool. An answer without tools, or one that names a status the order never had, is thrown away.
-- Without a key, or when Gemini fails or takes over 8 seconds, fixed sentences over the same tools answer instead.
+- Gemini answers first. If it fails, is out of quota or takes over 7 seconds, Groq tries with the same tools and rules. If that fails too, or no key is set, fixed sentences over the same tools answer instead.
 
 This limits wrong wording but cannot rule it out, which is why clients should rely on the structured fields.
 

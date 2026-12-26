@@ -11,6 +11,12 @@ const flag = (byDefault: 'true' | 'false') =>
 /** Requests per minute for one caller. 0 turns the limit off. */
 const rateLimit = (perMinute: number) => z.coerce.number().int().min(0).default(perMinute);
 
+/** An empty value, as in .env.example, counts as not set. */
+const optionalSecret = z
+  .string()
+  .optional()
+  .transform((v) => v?.trim() || undefined);
+
 const envSchema = z
   .object({
     NODE_ENV: z.enum(['development', 'test', 'production']).default('development'),
@@ -31,11 +37,10 @@ const envSchema = z
     WEBHOOK_TOLERANCE_SEC: z.coerce.number().int().positive().default(300),
     OFFER_TIMEOUT_MS: z.coerce.number().int().min(100).default(30_000),
     DISPATCH_CONCURRENCY: z.coerce.number().int().min(1).default(10),
-    GEMINI_API_KEY: z
-      .string()
-      .optional()
-      .transform((v) => v?.trim() || undefined),
+    GEMINI_API_KEY: optionalSecret,
     GEMINI_MODEL: z.string().min(1).default('gemini-3.5-flash-lite'),
+    GROQ_API_KEY: optionalSecret,
+    GROQ_MODEL: z.string().min(1).default('openai/gpt-oss-120b'),
   })
   .refine((e) => e.NODE_ENV !== 'production' || e.JWT_SECRET !== DEV_JWT_SECRET, {
     path: ['JWT_SECRET'],

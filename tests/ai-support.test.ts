@@ -3,7 +3,9 @@ import { beforeAll, describe, expect, it, vi } from 'vitest';
 import { pool } from '../src/config/db.js';
 import { redis } from '../src/config/redis.js';
 import { classifyDelay, type DelayInput } from '../src/modules/support/delay.js';
-import { answerWithGemini, type Generate } from '../src/modules/support/support.gemini.js';
+import { gemini, type Generate } from '../src/modules/support/support.gemini.js';
+import { groq } from '../src/modules/support/support.groq.js';
+import { answerWithModel } from '../src/modules/support/support.model.js';
 import { createToolbox } from '../src/modules/support/support.tools.js';
 import { type Actor, assignRider, createActors, orderAt, post } from './helpers.js';
 
@@ -88,7 +90,7 @@ describe('Gemini tool loop', () => {
   it('runs the requested tools on the right order and returns the answer', async () => {
     const id = await orderAt('ACCEPTED', { customer, restaurant, rider });
     const generate = script(calls('get_order_snapshot', 'drop_tables'), says('The kitchen is on it.'));
-    const result = await answerWithGemini(id, 'where?', createToolbox(id), generate);
+    const result = await answerWithModel(gemini(generate), id, 'where?', createToolbox(id));
     expect(result).toEqual({ answer: 'The kitchen is on it.', toolsUsed: ['get_order_snapshot'] });
     const sent = JSON.stringify(generate.mock.calls[1]![0].contents);
     expect(sent).toContain(`"order_id":"${id}"`);
@@ -97,10 +99,41 @@ describe('Gemini tool loop', () => {
 
   it('refuses answers that are not based on the tools', async () => {
     const id = await orderAt('ACCEPTED', { customer, restaurant, rider });
-    const run = (...replies: object[]) => answerWithGemini(id, 'where?', createToolbox(id), script(...replies));
+    const run = (...replies: object[]) => answerWithModel(gemini(script(...replies)), id, 'where?', createToolbox(id));
     await expect(run(says('It is on the way!'))).rejects.toThrow('based on tools');
     await expect(run(calls('get_order_snapshot'), says('Status: DELIVERED'))).rejects.toThrow('never had');
     await expect(run(...Array(5).fill(calls('get_order_snapshot')))).rejects.toThrow('kept calling');
+  });
+});
+
+describe('Groq tool loop', () => {
+  type Sent = { tool_choice: string; messages: { role: string; tool_call_id?: string; content: string }[] };
+  const reply = (message: object, status = 200) => new Response(JSON.stringify({ choices: [{ message }] }), { status });
+  const askGroq = async (...replies: Response[]) => {
+    const id = await orderAt('ACCEPTED', { customer, restaurant, rider });
+    const sent: Sent[] = [];
+    const send = vi.fn<typeof fetch>(async (_url, init) => {
+      sent.push(JSON.parse(String(init!.body)));
+      return replies.shift()!;
+    });
+    return { id, sent, answer: answerWithModel(groq(send), id, 'where?', createToolbox(id)) };
+  };
+
+  it('forces a tool call, returns its result and gives the answer', async () => {
+    const { id, sent, answer } = await askGroq(
+      reply({ content: null, tool_calls: [{ id: 'c1', type: 'function', function: { name: 'get_order_snapshot', arguments: '{}' } }] }),
+      reply({ content: 'The kitchen is on it.' }),
+    );
+    expect(await answer).toEqual({ answer: 'The kitchen is on it.', toolsUsed: ['get_order_snapshot'] });
+    expect(sent.map((s) => s.tool_choice)).toEqual(['required', 'auto']);
+    const result = sent[1]!.messages.at(-1)!;
+    expect(result).toMatchObject({ role: 'tool', tool_call_id: 'c1' });
+    expect(JSON.parse(result.content)).toMatchObject({ order_id: id, status: 'ACCEPTED' });
+  });
+
+  it('fails when Groq refuses or answers without tools', async () => {
+    await expect((await askGroq(reply({}, 429))).answer).rejects.toThrow('Groq returned 429');
+    await expect((await askGroq(reply({ content: 'On its way!' }))).answer).rejects.toThrow('based on tools');
   });
 });
 

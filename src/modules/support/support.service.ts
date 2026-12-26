@@ -4,12 +4,14 @@ import { pool } from '../../config/db.js';
 import { env } from '../../config/env.js';
 import type { AuthUser } from '../auth/token.js';
 import { loadOrderFor } from '../orders/orders.service.js';
-import { answerWithGemini } from './support.gemini.js';
+import { gemini } from './support.gemini.js';
+import { groq } from './support.groq.js';
+import { type Answer, answerWithModel, type StartConversation } from './support.model.js';
 import type { Question } from './support.schema.js';
-import { createToolbox, type Toolbox, type ToolName } from './support.tools.js';
+import { createToolbox, type Toolbox } from './support.tools.js';
 
 /** Answers from the tools alone, using fixed sentences. */
-async function answerFromTemplate(tools: Toolbox): Promise<{ answer: string; toolsUsed: ToolName[] }> {
+async function answerFromTemplate(tools: Toolbox): Promise<Answer> {
   const [order, tracking, telemetry, delay] = await Promise.all([
     tools.get_order_snapshot(),
     tools.get_rider_tracking(),
@@ -35,10 +37,33 @@ async function answerFromTemplate(tools: Toolbox): Promise<{ answer: string; too
   };
 }
 
-/** After a slow failure, answers skip Gemini for a while instead of making every customer wait. */
-const GEMINI_PAUSE_MS = 60_000;
+type Provider = { name: string; start: StartConversation; pausedUntil: number };
+
+/** Tried in this order. A provider without a key is left out. */
+const providers: Provider[] = [
+  ...(env.GEMINI_API_KEY ? [{ name: 'gemini', start: gemini(), pausedUntil: 0 }] : []),
+  ...(env.GROQ_API_KEY ? [{ name: 'groq', start: groq(), pausedUntil: 0 }] : []),
+];
+
+/** After a slow failure a provider is skipped for a while, so not every customer waits for it. */
+const PAUSE_MS = 60_000;
 const SLOW_MS = 3_000;
-let geminiPausedUntil = 0;
+
+async function answerFromModels(orderId: string, question: string, tools: Toolbox): Promise<Answer | null> {
+  for (const provider of providers) {
+    const startedAt = Date.now();
+    if (startedAt < provider.pausedUntil) continue;
+    try {
+      const answer = await answerWithModel(provider.start, orderId, question, tools);
+      logger.info({ orderId, provider: provider.name }, 'support question answered');
+      return answer;
+    } catch (err) {
+      if (Date.now() - startedAt > SLOW_MS) provider.pausedUntil = Date.now() + PAUSE_MS;
+      logger.warn({ err, orderId, provider: provider.name }, 'the provider could not answer');
+    }
+  }
+  return null;
+}
 
 async function latestOrderId(user: AuthUser): Promise<string> {
   const { rows } = await pool.query<{ id: string }>(
@@ -54,16 +79,7 @@ export async function askSupport({ orderId, question }: Question, user: AuthUser
   await loadOrderFor(id, user);
   const tools = createToolbox(id);
 
-  let result: Awaited<ReturnType<typeof answerFromTemplate>> | undefined;
-  if (env.GEMINI_API_KEY && Date.now() >= geminiPausedUntil) {
-    const startedAt = Date.now();
-    result = await answerWithGemini(id, question, tools).catch((err: unknown) => {
-      if (Date.now() - startedAt > SLOW_MS) geminiPausedUntil = Date.now() + GEMINI_PAUSE_MS;
-      logger.warn({ err, orderId: id }, 'gemini could not answer, using the template');
-      return undefined;
-    });
-  }
-  result ??= await answerFromTemplate(tools);
+  const result = (await answerFromModels(id, question, tools)) ?? (await answerFromTemplate(tools));
 
   // These fields always come from the tools, never from the model.
   const [order, tracking, delay] = await Promise.all([

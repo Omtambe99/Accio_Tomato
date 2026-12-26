@@ -14,6 +14,7 @@ const env = {
   PAYMENT_WEBHOOK_SECRET: 'whsec_test',
   OFFER_TIMEOUT_MS: '1500',
   GEMINI_API_KEY: '',
+  GROQ_API_KEY: '',
 };
 
 export default defineConfig({
