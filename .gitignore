@@ -7,3 +7,6 @@ coverage/
 .local/
 *.log
 probelm steatement/
+
+# Vercel CLI
+.vercel
