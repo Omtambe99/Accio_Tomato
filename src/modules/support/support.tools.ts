@@ -1,9 +1,20 @@
 import { pool } from '../../config/db.js';
 import type { OrderRow } from '../orders/orders.service.js';
+import type { OrderStatus } from '../orders/orders.state.js';
 import { filterOnline } from '../riders/riders.store.js';
 import { remainingTrip } from '../tracking/eta.js';
 import { isFinal, riderPositionFor } from '../tracking/tracking.events.js';
 import { classifyDelay } from './delay.js';
+
+/** What each status means for the customer. The model gets this too, so it does not have to guess. */
+export const STATUS_MEANING: Record<OrderStatus, string> = {
+  PLACED: 'Your order has been placed, but the restaurant has not accepted it yet',
+  ACCEPTED: 'The restaurant has accepted your order and is preparing it',
+  READY: 'Your food is ready at the restaurant',
+  PICKED_UP: 'Your food has been picked up and is on its way',
+  DELIVERED: 'Your order has been delivered',
+  CANCELLED: 'Your order was cancelled',
+};
 
 export const TOOL_DESCRIPTIONS = {
   get_order_snapshot: 'Exact current status, payment status, timestamps and status history of the order.',
@@ -34,6 +45,7 @@ export function createToolbox(orderId: string) {
     return {
       order_id: o.id,
       status: o.status,
+      status_meaning: STATUS_MEANING[o.status],
       payment_status: o.payment_status,
       rider_id: o.rider_id,
       created_at: o.created_at,
