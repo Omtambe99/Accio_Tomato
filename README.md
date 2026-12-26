@@ -2,6 +2,8 @@
 
 Order dispatch and live tracking backend. When food is ready, the nearest free rider gets the order within seconds, no order goes to two riders, and customers watch the rider move with a live ETA.
 
+**Live:** https://tomato-live-sage.vercel.app ([API docs](https://tomato-live-sage.vercel.app/docs/))
+
 Node.js, TypeScript, Express, PostgreSQL 16, Redis 7 and BullMQ. [ARCHITECTURE.md](ARCHITECTURE.md) explains how the hard parts work. [PLAN.md](PLAN.md) has the schema and the edge cases.
 
 ```mermaid
@@ -17,7 +19,7 @@ flowchart LR
   T --> C
 ```
 
-The API, the workers and the tracking gateway run in one process.
+The API, the workers and the tracking gateway run in one process. The workers can also run apart from it, as they do in the live deployment.
 
 ## Run it
 
@@ -127,6 +129,18 @@ BASE_URL=https://your-app.example.com npm run simulate
 ```
 
 ## Deploy it
+
+### Vercel (the live deployment)
+
+[vercel.json](vercel.json) runs the `Dockerfile` twice in Singapore: as the web server, and as a daemon that runs `dist/worker.js`. Vercel stops an idle web server, so dispatch cannot live there.
+
+1. Create a project, then add Neon (Postgres) and Upstash (Redis) from the Vercel Marketplace, both in `sin1`. They set `DATABASE_URL_UNPOOLED` and `REDIS_URL`.
+2. Set `PORT=3000`, `RUN_WORKERS=false`, `ENABLE_EVAL_HOOKS=true`, `TRUST_PROXY=1` and a random `JWT_SECRET`.
+3. Run `vercel deploy --prod`.
+
+The live app sets `RATE_LIMIT_MAX_PER_MIN=0` to save Redis commands on Upstash's free plan. Sign-in and support questions are still limited. Vercel closes SSE and WebSocket connections at its maximum duration, so clients must reconnect.
+
+### Any other container host
 
 The app is one container that also runs the workers, so it must stay running. Hosts that stop idle containers stop dispatch too.
 

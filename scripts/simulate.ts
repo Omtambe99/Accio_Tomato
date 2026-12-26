@@ -57,6 +57,15 @@ const actors: Record<'riders' | 'restaurants' | 'customers', Actor[]> = await mu
 });
 let running = true;
 
+/** How far this computer's clock is ahead of the server's. Offer deadlines use the server's. */
+const clockAheadMs = await (async () => {
+  const rider = actors.riders[0]!;
+  const sentAt = Date.now();
+  const { updated_at } = await must([200], 'POST', `/api/riders/${rider.id}/location`, { token: rider.token, body: near });
+  return (sentAt + Date.now()) / 2 - Date.parse(updated_at);
+})();
+if (Math.abs(clockAheadMs) > 1_000) console.log(`This computer's clock is off by ${Math.round(clockAheadMs)} ms; allowing for it`);
+
 const accept = (rider: Actor, offerId: string) =>
   api('POST', `/api/riders/${rider.id}/offers/${offerId}/accept`, { token: rider.token });
 const setStatus = (orderId: string, status: string, actor: Actor) =>
@@ -81,7 +90,7 @@ async function runRider(rider: Actor): Promise<void> {
   /** Lets the offer run out, then tries to take it anyway. */
   const acceptTooLate = async (offer: Offer) => {
     totals.ignored++;
-    await sleep(Math.max(0, Date.parse(offer.expires_at) - Date.now()) + 200 + Math.random() * 1_000);
+    await sleep(Math.max(0, Date.parse(offer.expires_at) + clockAheadMs - Date.now()) + 200 + Math.random() * 1_000);
     const res = await accept(rider, offer.offer_id);
     if (res.status === 409) totals.lateDenied++;
     else problems.push(`a late accept returned ${res.status}`);
