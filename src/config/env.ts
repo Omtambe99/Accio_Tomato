@@ -2,10 +2,11 @@ import { z } from 'zod';
 
 const DEV_JWT_SECRET = 'dev-only-secret-change-me-in-production';
 
-const flag = z
-  .enum(['true', 'false'])
-  .default('false')
-  .transform((v) => v === 'true');
+const flag = (byDefault: 'true' | 'false') =>
+  z
+    .enum(['true', 'false'])
+    .default(byDefault)
+    .transform((v) => v === 'true');
 
 /** Requests per minute for one caller. 0 turns the limit off. */
 const rateLimit = (perMinute: number) => z.coerce.number().int().min(0).default(perMinute);
@@ -20,7 +21,8 @@ const envSchema = z
     REDIS_URL: z.string().min(1),
     JWT_SECRET: z.string().min(32),
     JWT_EXPIRES_IN_SECONDS: z.coerce.number().int().positive().default(7 * 24 * 3600),
-    ENABLE_EVAL_HOOKS: flag,
+    ENABLE_EVAL_HOOKS: flag('false'),
+    RUN_WORKERS: flag('true'),
     TRUST_PROXY: z.coerce.number().int().min(0).default(0),
     RATE_LIMIT_MAX_PER_MIN: rateLimit(6000),
     RATE_LIMIT_AUTH_PER_MIN: rateLimit(60),
@@ -40,7 +42,11 @@ const envSchema = z
     message: 'The example secret is public. Set a private one in production.',
   });
 
-const parsed = envSchema.safeParse(process.env);
+const parsed = envSchema.safeParse({
+  ...process.env,
+  // Neon's default address goes through a transaction pooler, which breaks the migration lock.
+  DATABASE_URL: process.env.DATABASE_URL_UNPOOLED || process.env.DATABASE_URL,
+});
 if (!parsed.success) {
   throw new Error(`Invalid environment (see .env.example):\n${z.prettifyError(parsed.error)}`);
 }

@@ -12,6 +12,7 @@
     "build": "tsc -p tsconfig.build.json && node -e \"fs.cpSync('src/db/migrations','dist/db/migrations',{recursive:true})\"",
     "typecheck": "tsc --noEmit",
     "start": "node --env-file-if-exists=.env dist/server.js",
+    "start:worker": "node --env-file-if-exists=.env dist/worker.js",
     "migrate": "tsx --env-file=.env src/db/migrate.cli.ts",
     "seed:admin": "tsx --env-file=.env src/db/seed-admin.cli.ts",
     "test": "vitest run",
