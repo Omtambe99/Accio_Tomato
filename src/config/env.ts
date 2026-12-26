@@ -7,6 +7,9 @@ const flag = z
   .default('false')
   .transform((v) => v === 'true');
 
+/** Requests per minute for one caller. 0 turns the limit off. */
+const rateLimit = (perMinute: number) => z.coerce.number().int().min(0).default(perMinute);
+
 const envSchema = z
   .object({
     NODE_ENV: z.enum(['development', 'test', 'production']).default('development'),
@@ -19,8 +22,18 @@ const envSchema = z
     JWT_EXPIRES_IN_SECONDS: z.coerce.number().int().positive().default(7 * 24 * 3600),
     ENABLE_EVAL_HOOKS: flag,
     TRUST_PROXY: z.coerce.number().int().min(0).default(0),
-    RATE_LIMIT_AUTH_PER_MINUTE: z.coerce.number().int().positive().default(60),
-    RATE_LIMIT_ORDERS_PER_MINUTE: z.coerce.number().int().positive().default(600),
+    RATE_LIMIT_MAX_PER_MIN: rateLimit(6000),
+    RATE_LIMIT_AUTH_PER_MIN: rateLimit(60),
+    RATE_LIMIT_SUPPORT_PER_MIN: rateLimit(20),
+    PAYMENT_WEBHOOK_SECRET: z.string().min(1).default('whsec_aiopen_r2_test'),
+    WEBHOOK_TOLERANCE_SEC: z.coerce.number().int().positive().default(300),
+    OFFER_TTL_MS: z.coerce.number().int().min(100).default(30_000),
+    DISPATCH_CONCURRENCY: z.coerce.number().int().min(1).default(10),
+    GEMINI_API_KEY: z
+      .string()
+      .optional()
+      .transform((v) => v?.trim() || undefined),
+    GEMINI_MODEL: z.string().min(1).default('gemini-3.5-flash-lite'),
   })
   .refine((e) => e.NODE_ENV !== 'production' || e.JWT_SECRET !== DEV_JWT_SECRET, {
     path: ['JWT_SECRET'],

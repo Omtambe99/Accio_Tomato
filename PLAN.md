@@ -4,15 +4,7 @@ Order dispatch and live tracking backend. One deployable, split into modules, wi
 
 ## Status
 
-| Stage | Scope | State |
-| --- | --- | --- |
-| 1 | Planning, scaffold, schema, M1 auth, eval hook, M2 orders and state machine | Built |
-| 2 | M3 rider locations, M4 dispatch worker and offers | Planned |
-| 3 | M5 tracking (SSE), M6 payment webhook | Planned |
-| 4 | M7 AI support, simulator, race tests | Planned |
-| 5 | Bonus: batching, surge-aware assignment | Planned |
-
-Until stage 2 lands, `READY` orders enqueue a dispatch job that nothing consumes. Until stage 3 lands, no API call moves an order to `PAID`.
+M1 to M7, the simulator and the bonus features (batching, surge, rate limiting) are built.
 
 ## Architecture
 
@@ -20,7 +12,7 @@ Until stage 2 lands, `READY` orders enqueue a dispatch job that nothing consumes
 HTTP ── middlewares (rate limit, auth, validation) ── module routes ── module service ── Postgres
                                                                           │
                                                            after COMMIT   ├── Redis (geo, heartbeat, load mirror)
-                                                                          └── BullMQ "dispatch" ── worker (stage 2)
+                                                                          └── BullMQ ── dispatch and offer-timeout workers (same process)
 ```
 
 | Module | Responsibility |
@@ -28,12 +20,12 @@ HTTP ── middlewares (rate limit, auth, validation) ── module routes ─�
 | `auth` | Register, login, me. JWT from the `Authorization` header or the `token` cookie. Role checks. |
 | `eval` | `POST /api/eval/actors`, only when `ENABLE_EVAL_HOOKS=true`. |
 | `orders` | Idempotent creation, reads, the state machine. The only module that writes `orders.status`. |
-| `riders` | Redis location store: GEO index, heartbeats, load mirror. Stage 2 adds pings and the offers API. |
-| `dispatch` | BullMQ queue. Stage 2 adds the worker: find the nearest rider, offer, 30 s timeout, next rider. |
-| `payments` | Stage 3. Signed webhook, replay protection through `processed_webhooks`. |
-| `tracking` | Stage 3. `GET /api/orders/:id/track` over SSE, fed by Redis pub/sub. |
-| `support` | Stage 4. `POST /api/support/ask`: Gemini tool calls over real order data, deterministic fallback without a key. |
-| `bonus` | Stage 5. Not a folder: batching and surge live in `dispatch`, rate limiting in `middlewares`. |
+| `riders` | Location pings, offers API and the Redis store: GEO index, heartbeats, load mirror. |
+| `dispatch` | Workers: find the nearest rider, offer, 30 s timeout, next rider. A sweep every 5 s repairs lost jobs. |
+| `payments` | Signed webhook, applied once per event id through `processed_webhooks`. |
+| `tracking` | `GET /api/orders/:id/track` over SSE and `/ws` over WebSocket, sharing one Redis subscriber. |
+| `support` | `POST /api/support/ask`: Gemini tool calls over real order data, deterministic fallback without a key. |
+| `bonus` | Not a folder: batching and surge live in `dispatch`, rate limiting in `middlewares`. |
 
 ## Database schema
 
@@ -58,14 +50,18 @@ Defined in [`src/db/migrations/001_init.sql`](src/db/migrations/001_init.sql).
 | --- | --- | --- | --- |
 | `riders:geo` | GEO | member = rider id | Removed when the rider goes offline |
 | `riders:heartbeat` | ZSET | member = rider id, score = last ping in ms | A score older than 60 s means offline |
-| `rider:{id}` | HASH | `capacity`, `active_load` (mirror of Postgres) | Persistent |
-| `ratelimit:{scope}:{caller}` | STRING | Requests in the current window | The window length |
-| `bull:dispatch:*` | BullMQ | Dispatch jobs, job id `dispatch-{orderId}` | Managed by BullMQ |
-| `order:{id}:events` | PUB/SUB | Status and location events (stage 3) | None |
+| `rider:meta:{id}` | HASH | Last position, `capacity`, `active_load` (mirror of Postgres) | Persistent |
+| `rider:online:{id}` | STRING | Set by each ping | 60 s |
+| `rider:active_orders:{id}` | SET | Open order ids, so a ping needs no Postgres | Rewritten on change |
+| `order:cache:{id}` | STRING | Order fields a ping needs for the ETA | 24 h |
+| `orders:waiting:geo` | GEO | `READY` orders without a rider, for surge | Removed on assignment |
+| `ratelimit:{scope}:{caller}` | HASH | Token bucket | 60 s |
+| `bull:dispatch-queue:*`, `bull:offer-timeout-queue:*` | BullMQ | Jobs, one id per dispatch step or offer | Managed by BullMQ |
+| `order:track:{id}` | PUB/SUB | Status and location events | None |
 
 A heartbeat ZSET is used instead of one expiring key per rider: a ping stays one pipelined round trip, and "who went silent" is a single range query.
 
-`rider:{id}.active_load` is only a hint for picking candidates. Capacity is enforced by the `CHECK` constraint in Postgres.
+`rider:meta:{id}.active_load` is only a hint for picking candidates. Capacity is enforced by the `CHECK` constraint in Postgres.
 
 ## State machine
 
@@ -98,17 +94,24 @@ Checks run in this order: order exists (404), caller takes part in it (403), the
 | Any other illegal jump | Rejected | `409 INVALID_STATE_TRANSITION` |
 | Two parallel status changes | Row lock | One succeeds, the other gets a 409 |
 | Cancel races with `READY` | Row lock; the worker rechecks the status | No dispatch for a cancelled order |
-| Redis down when an order becomes `READY` | The status is committed and the failed enqueue is logged | Stage 2 adds a sweep that re-enqueues `READY` orders without a rider |
+| Redis down when an order becomes `READY` | The status is committed and the failed enqueue is logged | A sweep re-enqueues `READY` orders without a rider |
 | Redis down when load is freed | Postgres is right, the mirror is stale | Corrected by the next sync for that rider |
-| Rider accepts after 30 s | Offer row locked, `expires_at` checked (stage 2) | `409 OFFER_EXPIRED` |
-| Two riders accept one order | Partial unique index (stage 2) | One succeeds |
-| Rider silent for 60 s | Heartbeat score (stage 2) | Not offered orders |
-| Forged or replayed webhook | HMAC, timestamp window, `processed_webhooks` (stage 3) | Rejected |
+| Rider accepts after 30 s | Offer row locked, `expires_at` checked | `409 OFFER_EXPIRED` |
+| Two riders accept one order | Partial unique index | One succeeds |
+| Rider silent for 60 s | Heartbeat score | Not offered orders |
+| Forged or replayed webhook | HMAC, timestamp window, `processed_webhooks` | Forged or old: 401. Repeated event id: 200, nothing changes |
 | Someone registers as `admin` | Only an existing admin may create one | `403 FORBIDDEN` |
 | Malformed JSON, wrong types, negative total, half a coordinate | Zod and the body parser | 400 in the standard error format |
+
+## Dispatch rules
+
+- Search radius: 3, 6, 12, then 25 km. Under surge (more waiting orders than free riders) it starts at 6 km.
+- Free riders come first. A rider with orders gets another only if the pickups are within 1.5 km and the detour is under 2.5 km, so an order can wait while a busy rider still has room.
+- An open offer already claims a place, so a rider is never offered more than they can carry.
+- A rider who declines or misses an offer is skipped for that order for 5 minutes.
 
 ## Known limits
 
 - There is no refund state. A paid order that is cancelled stays `PAID`.
-- There is no menu, so an order's `total` comes from the client. The webhook (stage 3) must compare the paid amount with it.
+- There is no menu, so an order's `total` comes from the client. The webhook must compare the paid amount with it.
 - Access tokens cannot be revoked before they expire.

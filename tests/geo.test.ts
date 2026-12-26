@@ -7,8 +7,7 @@ import {
   randomPointNear,
   sortStopsByNearest,
 } from '../src/utils/geo.js';
-import { estimateEta } from '../src/modules/orders/orders.service.js';
-import './helpers.js';
+import { remainingTrip } from '../src/modules/tracking/eta.js';
 
 const bengaluru = { lat: 12.9716, lng: 77.5946 };
 const chennai = { lat: 13.0827, lng: 80.2707 };
@@ -59,9 +58,13 @@ describe('geo', () => {
 
   it('shortens the ETA as the rider approaches', () => {
     const order = { status: 'PICKED_UP', pickup_lat: 0, pickup_lng: 0, dropoff_lat: 0, dropoff_lng: 0.05 } as const;
-    const far = estimateEta(order, { lat: 0, lng: 0 })!;
-    const near = estimateEta(order, { lat: 0, lng: 0.04 })!;
-    expect(near).toBeGreaterThan(0);
-    expect(near).toBeLessThan(far);
+    const far = remainingTrip(order, { lat: 0, lng: 0 });
+    const near = remainingTrip(order, { lat: 0, lng: 0.04 });
+    expect(near.eta_seconds).toBeGreaterThan(0);
+    expect(near.eta_seconds).toBeLessThan(far.eta_seconds!);
+    expect(near.distance_meters).toBeLessThan(far.distance_meters!);
+    // Before pickup the rider still has to reach the restaurant and collect the food.
+    const ready = remainingTrip({ ...order, status: 'READY' }, { lat: 0, lng: 0 });
+    expect(ready.eta_seconds).toBe(far.eta_seconds! + 120);
   });
 });

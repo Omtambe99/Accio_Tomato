@@ -10,6 +10,9 @@ import { buildOpenApi } from './docs/openapi.js';
 import { authRouter } from './modules/auth/auth.routes.js';
 import { evalRouter } from './modules/eval/eval.routes.js';
 import { ordersRouter } from './modules/orders/orders.routes.js';
+import { paymentsRouter } from './modules/payments/payments.routes.js';
+import { ridersRouter } from './modules/riders/riders.routes.js';
+import { supportRouter } from './modules/support/support.routes.js';
 
 export function createApp({ evalHooks = env.ENABLE_EVAL_HOOKS } = {}): Express {
   const app = express();
@@ -24,6 +27,7 @@ export function createApp({ evalHooks = env.ENABLE_EVAL_HOOKS } = {}): Express {
     });
     next();
   });
+  app.use('/api/payments', paymentsRouter()); // reads the raw body, so it comes before the JSON parser
   app.use(express.json());
   app.use(cookieParser());
 
@@ -42,6 +46,8 @@ export function createApp({ evalHooks = env.ENABLE_EVAL_HOOKS } = {}): Express {
 
   app.use('/api/auth', authRouter());
   app.use('/api/orders', ordersRouter());
+  app.use('/api/riders', ridersRouter());
+  app.use('/api/support', supportRouter());
   if (evalHooks) app.use('/api/eval', evalRouter());
 
   app.use(notFoundHandler);

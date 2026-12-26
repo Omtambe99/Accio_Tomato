@@ -1,5 +1,6 @@
 import bcrypt from 'bcryptjs';
 import type { z } from 'zod';
+import { afterCommit } from '../../common/background.js';
 import { ConflictError, ForbiddenError, UnauthorizedError } from '../../common/errors.js';
 import { pool } from '../../config/db.js';
 import { syncRiderState } from '../riders/riders.store.js';
@@ -47,7 +48,7 @@ export async function register(input: z.output<typeof registerSchema>, caller?: 
   );
   const user = rows[0];
   if (!user) throw new ConflictError('EMAIL_TAKEN', 'That email is already registered');
-  if (user.role === 'rider') await syncRiderState(user.id);
+  if (user.role === 'rider') await afterCommit(syncRiderState(user.id));
   return user;
 }
 

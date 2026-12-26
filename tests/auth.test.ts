@@ -98,7 +98,8 @@ describe('eval hook', () => {
     const [position] = await redis.geopos('riders:geo', id);
     expect(Number(position![0])).toBeCloseTo(NEAR.lng, 1);
     expect(Date.now() - Number(await redis.zscore('riders:heartbeat', id))).toBeLessThan(10_000);
-    expect(await redis.hgetall(`rider:${id}`)).toEqual({ capacity: '2', active_load: '0' });
+    expect(await redis.hgetall(`rider:meta:${id}`)).toMatchObject({ capacity: '2', active_load: '0' });
+    expect(await redis.ttl(`rider:online:${id}`)).toBeGreaterThan(50);
   });
 
   it('defaults the capacity to 2 and is absent when disabled', async () => {
@@ -123,9 +124,9 @@ describe('rate limiter', () => {
     const { default: express } = await import('express');
     const { errorHandler } = await import('../src/common/errorHandler.js');
     const limited = express();
-    limited.get('/', rateLimiter({ scope: `test-${randomUUID()}`, limit: 2 }), (_req, res) => void res.json({}));
+    limited.get('/', rateLimiter({ scope: `test-${randomUUID()}`, perMinute: 2 }), (_req, res) => void res.json({}));
     limited.use(errorHandler);
-    await request(limited).get('/').expect(200);
+    await request(limited).get('/').expect(200).expect('X-RateLimit-Limit', '2').expect('X-RateLimit-Remaining', '1');
     await request(limited).get('/').expect(200);
     const res = await request(limited).get('/').expect(429);
     expect(res.body.error.code).toBe('RATE_LIMITED');

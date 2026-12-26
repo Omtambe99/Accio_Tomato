@@ -21,7 +21,7 @@ const place = (body: object = {}, actor = customer) =>
   post('/api/orders', actor, { restaurant_id: restaurant.id, ...body });
 const loadOf = async (riderId: string) => ({
   postgres: (await pool.query('SELECT active_load FROM users WHERE id = $1', [riderId])).rows[0].active_load as number,
-  redis: Number(await redis.hget(`rider:${riderId}`, 'active_load')),
+  redis: Number(await redis.hget(`rider:meta:${riderId}`, 'active_load')),
 });
 
 describe('creating orders', () => {
@@ -177,7 +177,7 @@ describe('state machine', () => {
 
   it('queues one dispatch job when an order becomes READY', async () => {
     const id = await orderAt('READY', await people());
-    const job = await dispatchQueue.getJob(`dispatch-${id}`);
+    const job = await dispatchQueue.getJob(`dispatch-${id}-0`);
     expect(job?.data).toEqual({ orderId: id });
   });
 

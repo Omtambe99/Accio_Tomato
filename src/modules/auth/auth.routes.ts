@@ -20,7 +20,7 @@ function sendSession(res: Response, status: number, user: PublicUser): void {
 
 export function authRouter(): Router {
   const router = Router();
-  const limit = rateLimiter({ scope: 'auth', limit: env.RATE_LIMIT_AUTH_PER_MINUTE });
+  const limit = rateLimiter({ scope: 'auth', perMinute: env.RATE_LIMIT_AUTH_PER_MIN });
 
   router.post(
     '/register',

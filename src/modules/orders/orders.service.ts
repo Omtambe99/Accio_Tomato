@@ -1,12 +1,16 @@
 import type pg from 'pg';
+import { afterCommit } from '../../common/background.js';
 import { ConflictError, ForbiddenError, NotFoundError } from '../../common/errors.js';
 import { logger } from '../../common/logger.js';
 import { pool, withTransaction } from '../../config/db.js';
-import { type Coords, computeEtaSeconds, haversineMeters } from '../../utils/geo.js';
+import type { Coords } from '../../utils/geo.js';
 import type { Role } from '../auth/auth.schema.js';
 import type { AuthUser } from '../auth/token.js';
-import { enqueueDispatch } from '../dispatch/dispatch.queue.js';
-import { getRiderLocation, syncRiderState } from '../riders/riders.store.js';
+import { cancelOfferTimeout, enqueueDispatch } from '../dispatch/dispatch.queue.js';
+import { removeWaitingOrder } from '../dispatch/surge.js';
+import { syncRiderState } from '../riders/riders.store.js';
+import { remainingTrip } from '../tracking/eta.js';
+import { publishTrackEvent, riderPositionFor } from '../tracking/tracking.events.js';
 import type { CreateOrderInput, OrderItem } from './orders.schema.js';
 import { allowedNext, type OrderStatus, rolesForTransition } from './orders.state.js';
 
@@ -15,7 +19,7 @@ export type StatusHistoryEntry = {
   to: OrderStatus;
   at: string;
   by: string;
-  by_role: Role;
+  by_role: Role | 'system';
 };
 
 export type OrderRow = {
@@ -53,11 +57,6 @@ const DEFAULT_PICKUP: Coords = { lat: 12.9716, lng: 77.5946 };
 /** Roughly 1.5 km from the pickup point, for orders sent without a drop-off. */
 const DEFAULT_DROPOFF_OFFSET = 0.01;
 
-const RIDER_SPEED_KMH = 25;
-/** Streets are longer than straight lines. */
-const ROAD_FACTOR = 1.3;
-const PREP_SECONDS = 600;
-
 const TIMESTAMP_COLUMN: Record<Exclude<OrderStatus, 'PLACED'>, string> = {
   ACCEPTED: 'accepted_at',
   READY: 'ready_at',
@@ -66,34 +65,9 @@ const TIMESTAMP_COLUMN: Record<Exclude<OrderStatus, 'PLACED'>, string> = {
   CANCELLED: 'cancelled_at',
 };
 
-type EtaInput = Pick<OrderRow, 'status' | 'pickup_lat' | 'pickup_lng' | 'dropoff_lat' | 'dropoff_lng'>;
-
-/** Seconds until delivery: 0 once delivered, null once cancelled. */
-export function estimateEta(order: EtaInput, rider: Coords | null): number | null {
-  if (order.status === 'CANCELLED') return null;
-  if (order.status === 'DELIVERED') return 0;
-  const pickup = { lat: order.pickup_lat, lng: order.pickup_lng };
-  const dropoff = { lat: order.dropoff_lat, lng: order.dropoff_lng };
-  const travel = (from: Coords, to: Coords) =>
-    computeEtaSeconds(haversineMeters(from, to) * ROAD_FACTOR, RIDER_SPEED_KMH);
-
-  if (order.status === 'PICKED_UP') return travel(rider ?? pickup, dropoff);
-  const toPickup = rider ? travel(rider, pickup) : 0;
-  const prep = order.status === 'READY' ? 0 : PREP_SECONDS;
-  // The rider travels while the food is being prepared, so only the longer of the two counts.
-  return Math.max(prep, toPickup) + travel(pickup, dropoff);
-}
-
-async function present(row: OrderRow): Promise<Order> {
+export async function present(row: OrderRow): Promise<Order> {
   const { idempotency_key: _, ...order } = row;
-  let rider: Coords | null = null;
-  if (row.rider_id && row.status !== 'DELIVERED' && row.status !== 'CANCELLED') {
-    rider = await getRiderLocation(row.rider_id).catch((err: unknown) => {
-      logger.warn({ err, orderId: row.id }, 'rider location unavailable, using a rougher eta');
-      return null;
-    });
-  }
-  return { ...order, eta_seconds: estimateEta(row, rider) };
+  return { ...order, eta_seconds: remainingTrip(row, await riderPositionFor(row)).eta_seconds };
 }
 
 function takesPart(order: OrderRow, user: AuthUser): boolean {
@@ -160,11 +134,16 @@ export async function createOrder(
   return { order: await present(existing[0]), created: false };
 }
 
-export async function getOrder(id: string, user: AuthUser): Promise<Order> {
+/** Reads an order, or throws if it does not exist or `user` has no part in it. */
+export async function loadOrderFor(id: string, user: AuthUser): Promise<OrderRow> {
   const { rows } = await pool.query<OrderRow>('SELECT * FROM orders WHERE id = $1', [id]);
   if (!rows[0]) throw new NotFoundError('That order does not exist', 'ORDER_NOT_FOUND');
   if (!takesPart(rows[0], user)) throw new ForbiddenError('This order is not yours');
-  return present(rows[0]);
+  return rows[0];
+}
+
+export async function getOrder(id: string, user: AuthUser): Promise<Order> {
+  return present(await loadOrderFor(id, user));
 }
 
 /** Throws unless `user` may move `order` to `to` right now. */
@@ -206,21 +185,26 @@ async function releaseRider(tx: pg.PoolClient, riderId: string, orderId: string)
 }
 
 export async function changeStatus(id: string, to: OrderStatus, user: AuthUser): Promise<Order> {
-  const { order, changed } = await withTransaction(async (tx) => {
+  const { order, changed, cancelledOffers } = await withTransaction(async (tx) => {
     const { rows } = await tx.query<OrderRow>('SELECT * FROM orders WHERE id = $1 FOR UPDATE', [id]);
     const current = rows[0];
     if (!current) throw new NotFoundError('That order does not exist', 'ORDER_NOT_FOUND');
     assertTransition(current, to, user);
     // Nothing moves to PLACED; the check only narrows the type for TIMESTAMP_COLUMN.
-    if (to === current.status || to === 'PLACED') return { order: current, changed: false };
+    if (to === current.status || to === 'PLACED') {
+      return { order: current, changed: false, cancelledOffers: [] };
+    }
 
     // Lock order: orders, dispatch_offers, users. See PLAN.md.
+    let cancelledOffers: string[] = [];
     if (to === 'CANCELLED') {
-      await tx.query(
+      const { rows: offers } = await tx.query<{ id: string }>(
         `UPDATE dispatch_offers SET status = 'CANCELLED', responded_at = COALESCE(responded_at, clock_timestamp())
-         WHERE order_id = $1 AND status IN ('PENDING', 'ACCEPTED')`,
+         WHERE order_id = $1 AND status IN ('PENDING', 'ACCEPTED')
+         RETURNING id`,
         [id],
       );
+      cancelledOffers = offers.map((o) => o.id);
     }
     if ((to === 'CANCELLED' || to === 'DELIVERED') && current.rider_id) {
       await releaseRider(tx, current.rider_id, id);
@@ -236,12 +220,16 @@ export async function changeStatus(id: string, to: OrderStatus, user: AuthUser):
        RETURNING *`,
       [id, to, user.id, user.role],
     );
-    return { order: updated[0]!, changed: true };
+    return { order: updated[0]!, changed: true, cancelledOffers };
   });
 
   if (changed) {
-    if (to === 'READY') await enqueueDispatch(id);
-    if ((to === 'CANCELLED' || to === 'DELIVERED') && order.rider_id) await syncRiderState(order.rider_id);
+    await afterCommit(
+      publishTrackEvent('status', order),
+      ...(order.rider_id ? [syncRiderState(order.rider_id)] : []),
+      ...(to === 'READY' ? [enqueueDispatch(id)] : []),
+      ...(to === 'CANCELLED' ? [removeWaitingOrder(id), ...cancelledOffers.map(cancelOfferTimeout)] : []),
+    );
   }
   return present(order);
 }

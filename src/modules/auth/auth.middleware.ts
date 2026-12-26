@@ -23,6 +23,13 @@ function readToken(req: Request): string | undefined {
   return typeof cookie === 'string' && cookie !== '' ? cookie : undefined;
 }
 
+/** Copies `?token=` into the header, for EventSource, which cannot send headers. */
+export const tokenFromQuery: RequestHandler = (req, _res, next) => {
+  const { token } = req.query;
+  if (!req.headers.authorization && typeof token === 'string') req.headers.authorization = `Bearer ${token}`;
+  next();
+};
+
 /** Requires a valid token and, when roles are given, one of those roles. */
 export function requireAuth(...roles: Role[]): RequestHandler {
   return (req, _res, next) => {

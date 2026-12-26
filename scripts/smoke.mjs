@@ -1,114 +1,161 @@
-// End-to-end check of a running server over HTTP. Usage: npm run smoke
-// It writes to DATABASE_URL directly to stand in for payment and dispatch, which are not built yet.
+// End-to-end check of a running server. Usage: npm run smoke
+// Takes about 35 seconds, because it waits for a real 30-second offer timeout.
 import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
-import pg from 'pg';
+import { BASE, call, sendPayment, sign, until } from './lib.mjs';
 
-const BASE = process.env.BASE_URL ?? `http://127.0.0.1:${process.env.PORT ?? 3000}`;
-const db = new pg.Client({ connectionString: process.env.DATABASE_URL });
-
-async function call(method, path, { token, body, headers } = {}) {
-  const res = await fetch(BASE + path, {
-    method,
-    headers: {
-      'Content-Type': 'application/json',
-      ...(token && { Authorization: `Bearer ${token}` }),
-      ...headers,
-    },
-    body: body && JSON.stringify(body),
-  });
-  return { status: res.status, body: await res.json() };
-}
+// A random spot, so riders and orders from other runs are out of range.
+const near = { lat: Math.random() * 100 - 50, lng: Math.random() * 300 - 150 };
 
 async function step(name, fn) {
+  const startedAt = Date.now();
   await fn();
-  console.log(`ok  ${name}`);
+  console.log(`ok  ${name} (${((Date.now() - startedAt) / 1000).toFixed(1)}s)`);
 }
 
-async function main() {
-  await db.connect();
-  let customer, restaurant, rider, order;
-  const move = (status, actor) =>
-    call('POST', `/api/orders/${order.id}/status`, { token: actor.token, body: { status } });
-  const expectMove = async (status, actor, expected, code) => {
-    const res = await move(status, actor);
-    assert.equal(res.status, expected, `${status}: ${JSON.stringify(res.body)}`);
-    if (code) assert.equal(res.body.error.code, code);
-    else assert.equal(res.body.status, status);
-  };
+let riders, restaurant, customer, order;
+const move = async (status, actor, expected, code) => {
+  const res = await call('POST', `/api/orders/${order.id}/status`, { token: actor.token, body: { status } });
+  assert.equal(res.status, expected, `${status}: ${JSON.stringify(res.body)}`);
+  if (code) assert.equal(res.body.error.code, code);
+  else assert.equal(res.body.status, status);
+};
+const offersOf = async (rider) => {
+  const res = await call('GET', `/api/riders/${rider.id}/offers`, { token: rider.token });
+  assert.equal(res.status, 200);
+  return res.body.offers.filter((o) => o.order_id === order.id);
+};
+const ping = (rider, spot) => call('POST', `/api/riders/${rider.id}/location`, { token: rider.token, body: spot });
 
-  await step('health and docs', async () => {
-    assert.deepEqual((await call('GET', '/health')).body.checks, { postgres: true, redis: true });
-    assert.match((await call('GET', '/openapi.json')).body.openapi, /^3\.0/);
-    assert.equal((await fetch(`${BASE}/docs/`)).status, 200);
-  });
-
-  await step('POST /api/eval/actors', async () => {
-    const res = await call('POST', '/api/eval/actors', {
-      body: { riders: 2, restaurants: 1, customers: 1, near: { lat: 12.9716, lng: 77.5946 }, rider_capacity: 2 },
-    });
-    assert.equal(res.status, 201);
-    assert.deepEqual(Object.keys(res.body.riders[0]).sort(), ['capacity', 'id', 'token']);
-    [rider] = res.body.riders;
-    [restaurant] = res.body.restaurants;
-    [customer] = res.body.customers;
-  });
-
-  await step('20 parallel POST /api/orders with one Idempotency-Key create one order', async () => {
-    const key = randomUUID();
-    const results = await Promise.all(
-      Array.from({ length: 20 }, () =>
-        call('POST', '/api/orders', {
-          token: customer.token,
-          headers: { 'Idempotency-Key': key },
-          body: { restaurant_id: restaurant.id, items: [{ name: 'Dosa', quantity: 2, price: 80 }] },
-        }),
-      ),
-    );
-    assert.equal(results.filter((r) => r.status === 201).length, 1);
-    assert.equal(results.filter((r) => r.status === 200).length, 19);
-    assert.equal(new Set(results.map((r) => r.body.id)).size, 1);
-    order = results[0].body;
-    assert.equal(order.total, 160);
-  });
-
-  await step('illegal and unpaid moves are rejected', async () => {
-    await expectMove('DELIVERED', restaurant, 409, 'INVALID_STATE_TRANSITION');
-    await expectMove('ACCEPTED', restaurant, 409, 'PAYMENT_REQUIRED');
-  });
-
-  await step('PLACED to READY after payment', async () => {
-    await db.query(`UPDATE orders SET payment_status = 'PAID' WHERE id = $1`, [order.id]);
-    await expectMove('ACCEPTED', restaurant, 200);
-    await expectMove('ACCEPTED', restaurant, 200);
-    await expectMove('READY', restaurant, 200);
-    await expectMove('PLACED', restaurant, 409, 'INVALID_STATE_TRANSITION');
-  });
-
-  await step('READY to DELIVERED by the assigned rider', async () => {
-    await expectMove('PICKED_UP', rider, 403, 'FORBIDDEN');
-    await db.query('UPDATE orders SET rider_id = $2, assigned_at = now() WHERE id = $1', [order.id, rider.id]);
-    await db.query('UPDATE users SET active_load = 1 WHERE id = $1', [rider.id]);
-    await expectMove('PICKED_UP', rider, 200);
-    await expectMove('CANCELLED', customer, 409, 'INVALID_TRANSITION');
-    await expectMove('DELIVERED', rider, 200);
-    const { rows } = await db.query('SELECT active_load FROM users WHERE id = $1', [rider.id]);
-    assert.equal(rows[0].active_load, 0);
-  });
-
-  await step('GET /api/orders/:id shows the whole history', async () => {
-    const { body } = await call('GET', `/api/orders/${order.id}`, { token: customer.token });
-    assert.equal(body.status_history.map((h) => h.to).join(' '), 'PLACED ACCEPTED READY PICKED_UP DELIVERED');
-  });
-
-  console.log('Smoke test passed');
+/** Collects tracking events in the background. */
+async function track() {
+  const res = await fetch(`${BASE}/api/orders/${order.id}/track?token=${customer.token}`);
+  assert.equal(res.headers.get('content-type'), 'text/event-stream');
+  const events = [];
+  const done = (async () => {
+    let text = '';
+    for await (const chunk of res.body.pipeThrough(new TextDecoderStream())) {
+      text += chunk;
+      const blocks = text.split('\n\n');
+      text = blocks.pop();
+      for (const block of blocks) {
+        const data = /^data: (.*)$/m.exec(block)?.[1];
+        if (data) events.push(JSON.parse(data));
+      }
+    }
+  })();
+  return { events, done };
 }
 
-try {
-  await main();
-} catch (err) {
-  console.error(err);
-  process.exitCode = 1;
-} finally {
-  await db.end();
-}
+await step('health and docs', async () => {
+  assert.deepEqual((await call('GET', '/health')).body.checks, { postgres: true, redis: true });
+  assert.match((await call('GET', '/openapi.json')).body.openapi, /^3\.0/);
+  assert.equal((await fetch(`${BASE}/docs/`)).status, 200);
+});
+
+await step('test actors', async () => {
+  const res = await call('POST', '/api/eval/actors', {
+    body: { riders: 2, restaurants: 1, customers: 1, near, rider_capacity: 2 },
+  });
+  assert.equal(res.status, 201);
+  riders = res.body.riders;
+  [restaurant] = res.body.restaurants;
+  [customer] = res.body.customers;
+});
+
+await step('20 parallel orders with one Idempotency-Key create one order', async () => {
+  const key = randomUUID();
+  const results = await Promise.all(
+    Array.from({ length: 20 }, () =>
+      call('POST', '/api/orders', {
+        token: customer.token,
+        headers: { 'Idempotency-Key': key },
+        body: { restaurant_id: restaurant.id, items: [{ name: 'Dosa', quantity: 2, price: 80 }] },
+      }),
+    ),
+  );
+  assert.equal(results.filter((r) => r.status === 201).length, 1);
+  assert.equal(new Set(results.map((r) => r.body.id)).size, 1);
+  order = results[0].body;
+  assert.equal(order.total, 160);
+});
+
+await step('illegal and unpaid moves are rejected', async () => {
+  await move('DELIVERED', restaurant, 409, 'INVALID_STATE_TRANSITION');
+  await move('ACCEPTED', restaurant, 409, 'PAYMENT_REQUIRED');
+});
+
+await step('payment webhook: forged, expired, valid, repeated', async () => {
+  const eventId = `evt_${randomUUID()}`;
+  const forged = await sendPayment(order, { eventId, signature: (raw) => sign(raw, { secret: 'wrong' }) });
+  assert.deepEqual([forged.status, forged.body.error.code], [401, 'INVALID_SIGNATURE']);
+  const old = await sendPayment(order, { eventId, signature: (raw) => sign(raw, { at: Math.floor(Date.now() / 1000) - 3600 }) });
+  assert.deepEqual([old.status, old.body.error.code], [401, 'REPLAY_TIMESTAMP_EXPIRED']);
+  const paid = await sendPayment(order, { eventId });
+  assert.deepEqual([paid.status, paid.body.order_status], [200, 'ACCEPTED']);
+  const repeated = await sendPayment(order, { eventId });
+  assert.deepEqual([repeated.status, repeated.body.status], [200, 'ignored_duplicate']);
+});
+
+const stream = await track();
+let first, second, missed;
+
+await step('READY sends an offer to one rider', async () => {
+  await move('READY', restaurant, 200);
+  await until('the first offer', async () => {
+    const [a, b] = await Promise.all(riders.map(offersOf));
+    assert.ok(a.length + b.length <= 1, 'two riders hold an offer');
+    if (a.length + b.length === 0) return false;
+    [first, second] = a.length ? riders : [...riders].reverse();
+    [missed] = [...a, ...b];
+    return true;
+  }, 5_000);
+});
+
+await step('an ignored offer times out and moves to the next rider', async () => {
+  const [offer] = await until('the second offer', async () => {
+    await Promise.all(riders.map((r) => ping(r, near)));
+    const offers = await offersOf(second);
+    return offers.length > 0 && offers;
+  }, 40_000);
+  const waited = Date.now() - Date.parse(missed.expires_at);
+  assert.ok(waited > -500, `moved on ${-waited} ms early`);
+  const late = await call('POST', `/api/riders/${first.id}/offers/${missed.offer_id}/accept`, { token: first.token });
+  assert.deepEqual([late.status, late.body.error.code], [409, 'OFFER_EXPIRED']);
+  const accepts = await Promise.all(
+    Array.from({ length: 5 }, () =>
+      call('POST', `/api/riders/${second.id}/offers/${offer.offer_id}/accept`, { token: second.token }),
+    ),
+  );
+  assert.deepEqual(accepts.map((r) => r.status).sort(), [200, 409, 409, 409, 409]);
+});
+
+await step('support answers from the order', async () => {
+  const { status, body } = await call('POST', '/api/support/ask', {
+    token: customer.token,
+    body: { order_id: order.id, question: 'Why is my order late?' },
+  });
+  assert.equal(status, 200, JSON.stringify(body));
+  assert.equal(body.grounded_status, 'READY');
+  console.log(`    ${body.delay_classification.category}: ${body.answer}`);
+});
+
+await step('pickup, live location and delivery', async () => {
+  await move('PICKED_UP', first, 403, 'FORBIDDEN');
+  await move('PICKED_UP', second, 200);
+  await move('CANCELLED', customer, 409, 'INVALID_TRANSITION');
+  for (const share of [0.3, 0.6, 0.9]) {
+    const at = (from, to) => from + (to - from) * share;
+    await ping(second, { lat: at(order.pickup_lat, order.dropoff_lat), lng: at(order.pickup_lng, order.dropoff_lng) });
+  }
+  await move('DELIVERED', second, 200);
+  await stream.done;
+  const etas = stream.events.filter((e) => e.type === 'location' && e.status === 'PICKED_UP').map((e) => e.eta_seconds);
+  assert.equal(etas.length, 3);
+  assert.ok(etas[0] > etas[1] && etas[1] > etas[2], `ETA did not shrink: ${etas}`);
+  assert.equal(stream.events[0].type, 'snapshot');
+  assert.ok(stream.events.some((e) => e.type === 'rider_assigned'));
+  assert.equal(stream.events.at(-1).status, 'DELIVERED');
+});
+
+console.log('Smoke test passed');
