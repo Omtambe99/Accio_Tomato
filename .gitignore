@@ -10,3 +10,4 @@ probelm steatement/
 
 # Vercel CLI
 .vercel
+*.tmp.*
