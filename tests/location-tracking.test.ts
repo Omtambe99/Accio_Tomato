@@ -1,11 +1,14 @@
+import { randomUUID } from 'node:crypto';
 import { createServer, type Server } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { WebSocket } from 'ws';
+import { pool } from '../src/config/db.js';
 import { redis } from '../src/config/redis.js';
+import { filterOnline, sweepOfflineRiders } from '../src/modules/riders/riders.store.js';
 import type { TrackEvent } from '../src/modules/tracking/tracking.events.js';
 import { attachWebSocket } from '../src/modules/tracking/tracking.ws.js';
-import { type Actor, app, assignRider, createActors, orderAt, post, setStatus, until } from './helpers.js';
+import { type Actor, app, assignRider, createActors, createAdmin, get, orderAt, post, setStatus, until } from './helpers.js';
 
 let server: Server;
 let closeSockets: () => void;
@@ -27,6 +30,8 @@ afterAll(async () => {
   server.closeAllConnections();
   await new Promise((resolve) => server.close(resolve));
 });
+
+const ping = (who: Actor, spot: { lat: number; lng: number }) => post(`/api/riders/${who.id}/location`, who, spot);
 
 /** Opens the SSE stream and collects its events. */
 async function track(orderId: string, token: string) {
@@ -53,6 +58,43 @@ async function track(orderId: string, token: string) {
 }
 
 const subscribers = async (orderId: string) => (await redis.pubsub('NUMSUB', `order:track:${orderId}`))[1];
+
+describe('rider locations', () => {
+  it('stores a ping in Redis only', async () => {
+    const [rider] = (await createActors({ riders: 1 })).riders as Actor[] as [Actor];
+    const spot = { lat: 5.5, lng: 6.6 };
+    await ping(rider, spot).expect(200);
+    const [position] = await redis.geopos('riders:geo', rider.id);
+    expect(Number(position![1])).toBeCloseTo(5.5, 4);
+    expect(await redis.hgetall(`rider:meta:${rider.id}`)).toMatchObject({ lat: '5.5', lng: '6.6' });
+    const { rows } = await pool.query('SELECT lat FROM users WHERE id = $1', [rider.id]);
+    expect(rows[0].lat).not.toBe(5.5);
+    await post(`/api/riders/${rider.id}/location`, rider, { latitude: 1, longitude: 2 }).expect(200);
+    await ping(rider, { lat: 89.9, lng: 0 }).expect(200); // valid, though Redis GEO stops at 85.05
+  });
+
+  it('rejects bad coordinates and other riders', async () => {
+    const [a, b] = (await createActors({ riders: 2 })).riders as Actor[] as [Actor, Actor];
+    for (const body of [{}, { lat: 91, lng: 0 }, { lat: 0, lng: 181 }, { lat: '1', lng: 2 }, { lat: 1 }]) {
+      await post(`/api/riders/${a.id}/location`, a, body).expect(400);
+    }
+    await post(`/api/riders/${a.id}/location`, b, { lat: 1, lng: 1 }).expect(403);
+    await get(`/api/riders/${a.id}/offers`, b).expect(403);
+    const admin = await createAdmin();
+    await post(`/api/riders/${a.id}/location`, admin, { lat: 1, lng: 1 }).expect(200);
+    await post(`/api/riders/${randomUUID()}/location`, admin, { lat: 1, lng: 1 }).expect(404);
+  });
+
+  it('takes a rider offline after 60 seconds of silence', async () => {
+    const [silent, active] = (await createActors({ riders: 2 })).riders as Actor[] as [Actor, Actor];
+    await redis.zadd('riders:heartbeat', Date.now() - 61_000, silent.id);
+    expect(await filterOnline([silent.id, active.id])).toEqual(new Set([active.id]));
+    await sweepOfflineRiders();
+    expect(await redis.geopos('riders:geo', silent.id, active.id)).toEqual([null, expect.any(Array)]);
+    await ping(silent, { lat: 1, lng: 1 }).expect(200);
+    expect(await filterOnline([silent.id])).toEqual(new Set([silent.id]));
+  });
+});
 
 describe('SSE tracking', () => {
   it('follows an order to delivery with a shrinking ETA', async () => {

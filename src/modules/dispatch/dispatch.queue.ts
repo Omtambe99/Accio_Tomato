@@ -52,7 +52,7 @@ const timeoutJobId = (offerId: string) => `offer-${offerId}`;
 
 export async function scheduleOfferTimeout(job: OfferTimeoutJob): Promise<void> {
   await withinTimeout(
-    offerTimeoutQueue.add('expire-offer', job, { jobId: timeoutJobId(job.offerId), delay: env.OFFER_TTL_MS }),
+    offerTimeoutQueue.add('expire-offer', job, { jobId: timeoutJobId(job.offerId), delay: env.OFFER_TIMEOUT_MS }),
   );
 }
 

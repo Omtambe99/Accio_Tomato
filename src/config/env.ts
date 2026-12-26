@@ -27,7 +27,7 @@ const envSchema = z
     RATE_LIMIT_SUPPORT_PER_MIN: rateLimit(20),
     PAYMENT_WEBHOOK_SECRET: z.string().min(1).default('whsec_aiopen_r2_test'),
     WEBHOOK_TOLERANCE_SEC: z.coerce.number().int().positive().default(300),
-    OFFER_TTL_MS: z.coerce.number().int().min(100).default(30_000),
+    OFFER_TIMEOUT_MS: z.coerce.number().int().min(100).default(30_000),
     DISPATCH_CONCURRENCY: z.coerce.number().int().min(1).default(10),
     GEMINI_API_KEY: z
       .string()

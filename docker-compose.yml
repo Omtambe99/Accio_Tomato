@@ -35,6 +35,8 @@ services:
       REDIS_URL: redis://redis:6379
       JWT_SECRET: ${JWT_SECRET:-dev-only-secret-change-me-in-production}
       ENABLE_EVAL_HOOKS: ${ENABLE_EVAL_HOOKS:-true}
+      PAYMENT_WEBHOOK_SECRET: ${PAYMENT_WEBHOOK_SECRET:-whsec_aiopen_r2_test}
+      GEMINI_API_KEY: ${GEMINI_API_KEY:-}
     ports: ["3000:3000"]
     depends_on:
       postgres: { condition: service_healthy }

@@ -1,4 +1,3 @@
-import { randomUUID } from 'node:crypto';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { pool } from '../src/config/db.js';
 import { redis } from '../src/config/redis.js';
@@ -7,8 +6,7 @@ import { recoverDispatch } from '../src/modules/dispatch/dispatch.recovery.js';
 import { startDispatchWorkers } from '../src/modules/dispatch/dispatch.worker.js';
 import { expireOffer } from '../src/modules/dispatch/offers.service.js';
 import { surgeMultiplier, surgeScore } from '../src/modules/dispatch/surge.js';
-import { filterOnline, sweepOfflineRiders } from '../src/modules/riders/riders.store.js';
-import { type Actor, createActors, createAdmin, get, markPaid, post, setStatus, until } from './helpers.js';
+import { type Actor, createActors, get, markPaid, post, setStatus, until } from './helpers.js';
 
 let stopWorkers: () => Promise<void>;
 beforeAll(() => {
@@ -56,43 +54,6 @@ const offerFor = (w: World, orderId: string, notTo: string[] = []) =>
 
 const loadOf = async (rider: Actor): Promise<number> =>
   (await pool.query('SELECT active_load FROM users WHERE id = $1', [rider.id])).rows[0].active_load;
-
-describe('rider locations', () => {
-  it('stores a ping in Redis only', async () => {
-    const [rider] = (await world(1)).riders as [Rider];
-    const spot = { lat: 5.5, lng: 6.6 };
-    await ping(rider, spot).expect(200);
-    const [position] = await redis.geopos('riders:geo', rider.id);
-    expect(Number(position![1])).toBeCloseTo(5.5, 4);
-    expect(await redis.hgetall(`rider:meta:${rider.id}`)).toMatchObject({ lat: '5.5', lng: '6.6' });
-    const { rows } = await pool.query('SELECT lat FROM users WHERE id = $1', [rider.id]);
-    expect(rows[0].lat).not.toBe(5.5);
-    await post(`/api/riders/${rider.id}/location`, rider, { latitude: 1, longitude: 2 }).expect(200);
-    await ping(rider, { lat: 89.9, lng: 0 }).expect(200); // valid, though Redis GEO stops at 85.05
-  });
-
-  it('rejects bad coordinates and other riders', async () => {
-    const [a, b] = (await world(2)).riders as [Rider, Rider];
-    for (const body of [{}, { lat: 91, lng: 0 }, { lat: 0, lng: 181 }, { lat: '1', lng: 2 }, { lat: 1 }]) {
-      await post(`/api/riders/${a.id}/location`, a, body).expect(400);
-    }
-    await post(`/api/riders/${a.id}/location`, b, { lat: 1, lng: 1 }).expect(403);
-    await get(`/api/riders/${a.id}/offers`, b).expect(403);
-    const admin = await createAdmin();
-    await post(`/api/riders/${a.id}/location`, admin, { lat: 1, lng: 1 }).expect(200);
-    await post(`/api/riders/${randomUUID()}/location`, admin, { lat: 1, lng: 1 }).expect(404);
-  });
-
-  it('takes a rider offline after 60 seconds of silence', async () => {
-    const [silent, active] = (await world(2)).riders as [Rider, Rider];
-    await redis.zadd('riders:heartbeat', Date.now() - 61_000, silent.id);
-    expect(await filterOnline([silent.id, active.id])).toEqual(new Set([active.id]));
-    await sweepOfflineRiders();
-    expect(await redis.geopos('riders:geo', silent.id, active.id)).toEqual([null, expect.any(Array)]);
-    await ping(silent, { lat: 1, lng: 1 }).expect(200);
-    expect(await filterOnline([silent.id])).toEqual(new Set([silent.id]));
-  });
-});
 
 describe('offers', () => {
   it('go to the nearest rider, in the exact contract shape', async () => {
@@ -218,6 +179,86 @@ describe('offers', () => {
               pickup_lat, pickup_lng, dropoff_lat, dropoff_lng FROM orders WHERE id = $1 RETURNING id`, [id]);
     await recoverDispatch();
     expect((await offerFor(w, rows[0].id)).rider.id).toBe(w.riders[0]!.id);
+  });
+});
+
+/** Inserts open offers for one rider directly: the dispatcher never offers more than fit. */
+async function forceOffers(rider: Rider, orderIds: string[], ttlMs = 60_000): Promise<string[]> {
+  const { rows } = await pool.query<{ id: string }>(
+    `INSERT INTO dispatch_offers (order_id, rider_id, expires_at)
+     SELECT id, $2, clock_timestamp() + $3 * INTERVAL '1 millisecond' FROM unnest($1::uuid[]) AS id RETURNING id`,
+    [orderIds, rider.id, ttlMs],
+  );
+  return rows.map((r) => r.id);
+}
+
+/** READY orders that the dispatcher leaves alone, because they were never queued and already hold an offer. */
+async function quietOrders(w: World, count: number): Promise<string[]> {
+  const { rows } = await pool.query<{ id: string }>(
+    `INSERT INTO orders (customer_id, restaurant_id, status, payment_status, total, items, ready_at,
+                         pickup_lat, pickup_lng, dropoff_lat, dropoff_lng)
+     SELECT $1, $2, 'READY', 'PAID', 100, '[]', now() + INTERVAL '1 hour', $3, $4, $3, $4 FROM generate_series(1, $5)
+     RETURNING id`,
+    [w.customer.id, w.restaurant.id, w.near.lat, w.near.lng, count],
+  );
+  return rows.map((r) => r.id);
+}
+
+describe('races', () => {
+  it('1: ten riders go for one order, and exactly one gets it', async () => {
+    const w = await world(10);
+    const id = await readyOrder(w);
+    const { rider, offer } = await offerFor(w, id);
+    const results = await Promise.all(
+      w.riders.flatMap((r) => [accept(r, offer.offer_id), accept(r, offer.offer_id)]),
+    );
+    expect(results.filter((r) => r.status === 200)).toHaveLength(1);
+    const { rows } = await pool.query(
+      `SELECT o.rider_id, count(f.id)::int AS accepted FROM orders o
+       JOIN dispatch_offers f ON f.order_id = o.id AND f.status = 'ACCEPTED' WHERE o.id = $1 GROUP BY o.id`,
+      [id],
+    );
+    expect(rows).toEqual([{ rider_id: rider.id, accepted: 1 }]);
+    const { rows: loads } = await pool.query('SELECT sum(active_load)::int AS total FROM users WHERE id = ANY($1)', [
+      w.riders.map((r) => r.id),
+    ]);
+    expect(loads[0].total).toBe(1);
+  });
+
+  it('2: a rider with room for two accepts five orders at once, and gets two', async () => {
+    const w = await world(1, 2);
+    const rider = w.riders[0]!;
+    const offers = await forceOffers(rider, await quietOrders(w, 5));
+    const results = await Promise.all(offers.map((id) => accept(rider, id)));
+    expect(results.map((r) => r.status).sort()).toEqual([200, 200, 409, 409, 409]);
+    for (const r of results.filter((x) => x.status === 409)) expect(r.body.error.code).toBe('RIDER_AT_CAPACITY');
+    expect(await loadOf(rider)).toBe(2);
+  });
+
+  it('3: accepting right at the deadline either wins the order or passes it on, never both', async () => {
+    const outcomes = await Promise.all(
+      [-60, -30, -15, -5, 0, 5, 15, 30].map(async (offsetMs) => {
+        const w = await world(2);
+        const id = await readyOrder(w);
+        const { rider, offer } = await offerFor(w, id);
+        await new Promise((resolve) => setTimeout(resolve, Date.parse(offer.expires_at) + offsetMs - Date.now()));
+        const res = await accept(rider, offer.offer_id);
+        const other = w.riders.find((r) => r.id !== rider.id)!;
+        if (res.status === 200) {
+          await new Promise((resolve) => setTimeout(resolve, 700)); // long enough for a wrong second offer
+          expect(await offersOf(other)).toEqual([]);
+          const { rows } = await pool.query('SELECT status FROM dispatch_offers WHERE order_id = $1', [id]);
+          expect(rows).toEqual([{ status: 'ACCEPTED' }]);
+        } else {
+          expect([res.status, res.body.error.code]).toEqual([409, 'OFFER_EXPIRED']);
+          const next = await offerFor(w, id, [rider.id]);
+          await accept(next.rider, next.offer.offer_id).expect(200);
+          expect(await loadOf(rider)).toBe(0);
+        }
+        return res.status;
+      }),
+    );
+    expect(outcomes).toContain(409); // offsets after the deadline always lose
   });
 });
 

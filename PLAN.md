@@ -4,7 +4,7 @@ Order dispatch and live tracking backend. One deployable, split into modules, wi
 
 ## Status
 
-M1 to M7, the simulator and the bonus features (batching, surge, rate limiting) are built.
+M1 to M7, the simulator and the bonus features (batching, surge, rate limiting) are built. [ARCHITECTURE.md](ARCHITECTURE.md) explains how they work.
 
 ## Architecture
 

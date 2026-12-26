@@ -15,8 +15,8 @@
     "migrate": "tsx --env-file=.env src/db/migrate.cli.ts",
     "seed:admin": "tsx --env-file=.env src/db/seed-admin.cli.ts",
     "test": "vitest run",
-    "smoke": "node --env-file=.env scripts/smoke.mjs",
-    "simulate": "node --env-file=.env scripts/simulate.mjs",
+    "smoke": "tsx --env-file=.env scripts/smoke.ts",
+    "simulate": "tsx --env-file=.env scripts/simulate.ts",
     "infra:docker": "docker compose up -d --wait postgres redis",
     "infra:local": "powershell -ExecutionPolicy Bypass -File scripts/local-infra.ps1"
   },

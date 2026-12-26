@@ -53,7 +53,7 @@ async function tryOffer(
       `INSERT INTO dispatch_offers (order_id, rider_id, expires_at, attempt_number)
        VALUES ($1, $2, clock_timestamp() + $3 * INTERVAL '1 millisecond', $4)
        RETURNING id`,
-      [orderId, rider.id, env.OFFER_TTL_MS, offers[0]!.total + 1],
+      [orderId, rider.id, env.OFFER_TIMEOUT_MS, offers[0]!.total + 1],
     );
     await tx.query('UPDATE orders SET surge_multiplier = $2 WHERE id = $1', [orderId, multiplier]);
     return { offerId: created[0]!.id };
