@@ -317,8 +317,8 @@ describe('batching and surge', () => {
         busy(at(km(5)), { id: 'batch', distanceKm: 0.1 }),
         busy(at(km(5)), { id: 'full', distanceKm: 0.1, capacity: 1 }),
         busy(at(km(-5)), { id: 'wrong-way', distanceKm: 0.1 }),
-        rider({ id: 'free-far', distanceKm: 2 }),
         rider({ id: 'free-near', distanceKm: 1 }),
+        rider({ id: 'free-far', distanceKm: 2 }),
       ],
       trip,
     );

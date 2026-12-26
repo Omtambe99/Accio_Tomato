@@ -124,7 +124,13 @@ export const createOrderSchema = z.preprocess(
 );
 export type CreateOrderInput = z.output<typeof createOrderSchema>;
 
-export const idempotencyKeySchema = z.string().trim().min(1).max(200).optional();
+export const idempotencyKeySchema = z
+  .string()
+  .trim()
+  .min(1)
+  .max(200)
+  .regex(/^[\x20-\x7e]*$/)
+  .optional();
 
 export const updateStatusSchema = z.object({
   status: z.string().trim().toUpperCase().pipe(z.enum(ORDER_STATUSES)),

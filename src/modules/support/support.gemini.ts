@@ -1,4 +1,5 @@
 import {
+  ApiError,
   type Content,
   FunctionCallingConfigMode,
   type GenerateContentParameters,
@@ -7,7 +8,7 @@ import {
 } from '@google/genai';
 import { env } from '../../config/env.js';
 import { proxyFetch } from './proxy.js';
-import { type StartConversation, SYSTEM_INSTRUCTION, TOOL_SPECS } from './support.model.js';
+import { ProviderError, type StartConversation, SYSTEM_INSTRUCTION, TOOL_SPECS } from './support.model.js';
 
 export type Generate = (
   request: GenerateContentParameters,
@@ -16,7 +17,9 @@ export type Generate = (
 let client: GoogleGenAI | undefined;
 const callGemini: Generate = (request) => {
   client ??= new GoogleGenAI({ apiKey: env.GEMINI_API_KEY!, httpOptions: { fetch: proxyFetch() } });
-  return client.models.generateContent(request);
+  return client.models.generateContent(request).catch((err: unknown) => {
+    throw err instanceof ApiError ? new ProviderError(`Gemini: ${err.message.slice(0, 300)}`, err.status) : err;
+  });
 };
 
 const functionDeclarations = TOOL_SPECS.map(({ name, description, parameters }) => ({

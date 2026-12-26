@@ -80,7 +80,7 @@ API docs are at `/docs`, and the OpenAPI document is at `/openapi.json`.
 | --- | --- | --- |
 | `POST /api/auth/register`, `POST /api/auth/login` | anyone | Returns a JWT and sets the `token` cookie |
 | `GET /api/auth/me` | any user | The current user |
-| `POST /api/orders` | customer, admin | Places an order. Repeating an `Idempotency-Key` returns the first order |
+| `POST /api/orders` | customer, admin | Places an order. Sending the same request with the same `Idempotency-Key` returns the first order; a different request with that key gets `422` |
 | `GET /api/orders/:id` | people on the order, admin | The order with its ETA and history |
 | `POST /api/orders/:id/status` | depends on the step | Body `{"status":"READY"}`. Only legal moves work |
 | `GET /api/orders/:id/track` | people on the order, admin | Live events (SSE) |
@@ -139,6 +139,7 @@ The SSE stream closes after `DELIVERED` or `CANCELLED`. `EventSource` reconnects
 | `PUBLIC_URL` | none | The app's own address. Needed for `on-demand`, because the app calls itself |
 | `DATABASE_URL_UNPOOLED` | none | Direct address for migrations, when `DATABASE_URL` goes through a transaction pooler |
 | `MAX_DB_QUEUE` | `1000` | Waiting requests above which new orders get a `503` |
+| `MAX_STREAMS` | `5000` | Live tracking connections per server |
 | `DISPATCH_CONCURRENCY` | `10` | Orders dispatched at the same time per instance |
 | `RATE_LIMIT_MAX_PER_MIN` | `6000` | Per user. `0` turns a limit off |
 | `RATE_LIMIT_AUTH_PER_MIN` | `60` | Per IP address, for register and login |

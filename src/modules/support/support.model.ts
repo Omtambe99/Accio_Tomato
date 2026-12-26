@@ -36,6 +36,23 @@ export type StartConversation = (prompt: string) => Conversation;
 
 export type Answer = { answer: string; toolsUsed: ToolName[] };
 
+/** A provider refused or failed to answer, with what that means for the next request. */
+export class ProviderError extends Error {
+  readonly kind: 'transient' | 'rate_limited' | 'permanent';
+
+  constructor(
+    message: string,
+    status: number,
+    readonly retryAfterMs?: number,
+  ) {
+    super(message);
+    this.name = 'ProviderError';
+    if (status === 429) this.kind = 'rate_limited';
+    // Wrong key, no access, or no such model. Not 400: Groq also uses that for a bad answer by the model.
+    else this.kind = [401, 403, 404].includes(status) ? 'permanent' : 'transient';
+  }
+}
+
 const isTool = (name: string): name is ToolName => Object.hasOwn(TOOL_DESCRIPTIONS, name);
 
 /**

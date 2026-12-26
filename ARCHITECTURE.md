@@ -192,6 +192,7 @@ The web servers and workers hold no state, so each can be added separately: web 
 | All orders want the same nearest riders | A 2-second claim in Redis sends parallel dispatches to different riders. Row locks still decide |
 | Every dispatch loads hundreds of riders | Riders are read in groups, nearest first. The surge score is shared for 2 seconds |
 | Orders without a rider all retry at the same moment | Retries every 1 to 4 seconds, with a random part |
+| Tracking connections use up all file descriptors | At most 5,000 per server (`MAX_STREAMS`), then `503`. Clients that stop reading are disconnected |
 | One stuck query holds its locks | Postgres ends statements and idle transactions after 15 seconds |
 | Redis is slow or down | Redis calls give up after 2 seconds. Rate limits let requests through, and a sweep queues missed orders later |
 
@@ -218,7 +219,25 @@ The live app runs on Vercel, which pauses a server when it has no open requests.
 
 The queue, the locks and the 30-second timeout are the same in every mode.
 
-## 8. Trade-offs
+## 8. How are failures retried?
+
+One helper ([retry.ts](src/common/retry.ts)) does all retries inside a request: exponential backoff, a random part, and a maximum number of attempts. Each caller decides which errors are worth another try.
+
+| Failure | What happens |
+| --- | --- |
+| Deadlock or serialization conflict | Postgres rolled the transaction back, so it runs again, up to 4 times |
+| Connection lost before `COMMIT` | The same |
+| Connection lost during `COMMIT` | Never repeated, because the change may be saved. The caller gets `503` |
+| Connection lost while placing an order | Repeated only if the request has an `Idempotency-Key`, which makes a second insert harmless |
+| No free database connection | Not repeated, because that adds load. The caller gets `503` with `Retry-After` |
+| Wrong input, missing rows, broken rules | Never repeated. The caller gets a 4xx |
+| AI provider overloaded | One more try, then the next provider |
+| AI provider out of quota, or its key is wrong | Skipped for as long as it asks (or a minute), or for 10 minutes |
+| Queue job fails | BullMQ tries 5 times with backoff, then the 5-second sweep queues it again |
+
+An `Idempotency-Key` is stored with a hash of the request. The same request gets the first order back. A different request with the same key gets `422`, so a client bug cannot silently lose an order.
+
+## 9. Trade-offs
 
 - The API and the tracking gateway share one process, so they scale together.
 - Pub/sub does not store events. A client that reconnects gets a new snapshot, not the events it missed.

@@ -21,7 +21,7 @@ const ERRORS: Record<number, string> = {
   403: 'Not allowed',
   404: 'Not found',
   409: 'Conflicts with the current state',
-  422: 'Valid, but does not match the order',
+  422: 'Valid, but contradicts an earlier request or the order',
   429: 'Too many requests',
   503: 'Very busy; try again after `Retry-After`',
 };
@@ -103,7 +103,9 @@ export function buildOpenApi({ evalHooks }: { evalHooks: boolean }) {
         post: {
           tags: ['orders'],
           summary: 'Place an order',
-          description: 'Customers and admins. Repeating an `Idempotency-Key` returns the first order.',
+          description:
+            'Customers and admins. Sending the same request again with the same `Idempotency-Key` returns the first ' +
+            'order with `Idempotency-Replayed: true`. The same key with a different request gets `422 IDEMPOTENCY_KEY_REUSED`.',
           security: secured,
           parameters: [
             { name: 'Idempotency-Key', in: 'header', schema: { type: 'string', minLength: 1, maxLength: 200 } },
@@ -112,7 +114,7 @@ export function buildOpenApi({ evalHooks }: { evalHooks: boolean }) {
           responses: {
             200: ok('This key was already used; the first order', ref('Order')),
             201: ok('Created', ref('Order')),
-            ...errors(400, 401, 403, 404, 429, 503),
+            ...errors(400, 401, 403, 404, 422, 429, 503),
           },
         },
       },

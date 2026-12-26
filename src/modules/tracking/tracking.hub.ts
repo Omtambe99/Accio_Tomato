@@ -1,5 +1,7 @@
 import { logger } from '../../common/logger.js';
+import { env } from '../../config/env.js';
 import { redisSub } from '../../config/redis.js';
+import { overloaded } from '../../middlewares/loadShedding.js';
 import type { AuthUser } from '../auth/token.js';
 import { loadOrderFor } from '../orders/orders.service.js';
 import { buildTrackEvent, riderPositionFor, trackChannel, type TrackEvent } from './tracking.events.js';
@@ -9,6 +11,7 @@ type Channel = { listeners: Set<Listener>; ready: Promise<unknown> };
 
 /** All viewers of all orders share one Redis connection. */
 const channels = new Map<string, Channel>();
+let streams = 0;
 
 redisSub.on('message', (name: string, message: string) => {
   const channel = channels.get(name);
@@ -18,13 +21,15 @@ redisSub.on('message', (name: string, message: string) => {
 });
 
 async function listen(orderId: string, listener: Listener): Promise<() => void> {
+  streams++;
   const name = trackChannel(orderId);
   const channel = channels.get(name) ?? { listeners: new Set<Listener>(), ready: redisSub.subscribe(name) };
   channels.set(name, channel);
   channel.listeners.add(listener);
   const stop = () => {
-    const removed = channel.listeners.delete(listener);
-    if (!removed || channel.listeners.size > 0) return;
+    if (!channel.listeners.delete(listener)) return;
+    streams--;
+    if (channel.listeners.size > 0) return;
     channels.delete(name);
     redisSub.unsubscribe(name).catch((err: unknown) => logger.warn({ err, name }, 'unsubscribe failed'));
   };
@@ -42,6 +47,7 @@ async function listen(orderId: string, listener: Listener): Promise<() => void> 
  * Throws the usual errors when `user` may not see the order.
  */
 export async function follow(orderId: string, user: AuthUser, send: Listener): Promise<() => void> {
+  if (streams >= env.MAX_STREAMS) throw overloaded();
   // Subscribing before reading means no change can fall between the snapshot and the first event.
   const early: TrackEvent[] = [];
   let live = false;

@@ -25,6 +25,7 @@ const envSchema = z
     /** A direct address for migrations, when DATABASE_URL goes through a transaction pooler. */
     DATABASE_URL_UNPOOLED: optionalSecret,
     DB_POOL_MAX: z.coerce.number().int().min(1).default(20),
+    MAX_STREAMS: z.coerce.number().int().min(1).default(5000),
     MAX_DB_QUEUE: z.coerce.number().int().min(1).default(1000),
     REDIS_URL: z.string().min(1),
     JWT_SECRET: z.string().min(32),

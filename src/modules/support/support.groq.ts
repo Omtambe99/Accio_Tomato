@@ -1,7 +1,7 @@
 import { z } from 'zod';
 import { env } from '../../config/env.js';
 import { proxyFetch } from './proxy.js';
-import { type StartConversation, SYSTEM_INSTRUCTION, TOOL_SPECS } from './support.model.js';
+import { ProviderError, type StartConversation, SYSTEM_INSTRUCTION, TOOL_SPECS } from './support.model.js';
 
 const URL = 'https://api.groq.com/openai/v1/chat/completions';
 
@@ -41,7 +41,14 @@ export const groq =
             temperature: 0.2,
           }),
         });
-        if (!response.ok) throw new Error(`Groq returned ${response.status}: ${(await response.text()).slice(0, 300)}`);
+        if (!response.ok) {
+          const retryAfter = Number(response.headers.get('retry-after'));
+          throw new ProviderError(
+            `Groq returned ${response.status}: ${(await response.text()).slice(0, 300)}`,
+            response.status,
+            retryAfter > 0 ? retryAfter * 1000 : undefined,
+          );
+        }
         const { message } = replySchema.parse(await response.json()).choices[0]!;
         const toolCalls = message.tool_calls ?? [];
         messages.push({ role: 'assistant', content: message.content ?? null, tool_calls: message.tool_calls ?? undefined });

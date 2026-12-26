@@ -1,10 +1,16 @@
 import type { ErrorRequestHandler, RequestHandler } from 'express';
 import { overloaded } from '../middlewares/loadShedding.js';
-import { AppError, NotFoundError } from './errors.js';
+import {
+  isConflict,
+  isConnectionLost,
+  isMissingReference,
+  isPoolExhausted,
+  isStatementTimeout,
+  isUnstorableValue,
+  neverRan,
+} from '../db/errors.js';
+import { AppError, NotFoundError, ValidationError } from './errors.js';
 import { logger } from './logger.js';
-
-/** What pg-pool throws when it could not hand out a connection. It has no error code. */
-const POOL_TIMEOUT = 'timeout exceeded when trying to connect';
 
 export const notFoundHandler: RequestHandler = (req) => {
   throw new NotFoundError(`No route for ${req.method} ${req.path}`, 'ROUTE_NOT_FOUND');
@@ -22,13 +28,28 @@ function fromHttpError(err: unknown): AppError | null {
   return null;
 }
 
+/**
+ * Separates database errors by what the caller should do: correct the request (4xx), or send the
+ * same one again later (503). Anything else is a bug in this app and stays a 500.
+ */
+function fromDatabaseError(err: unknown): AppError | null {
+  if (isUnstorableValue(err)) return new ValidationError([], 'The request contains a value that cannot be stored');
+  if (isMissingReference(err)) {
+    return new AppError(409, 'REFERENCE_NOT_FOUND', 'The request refers to something that no longer exists');
+  }
+  if (isPoolExhausted(err)) return overloaded();
+  if (neverRan(err) || isConnectionLost(err) || isConflict(err) || isStatementTimeout(err)) {
+    return new AppError(503, 'TEMPORARILY_UNAVAILABLE', 'The database is not available right now. Try again in a moment.');
+  }
+  return null;
+}
+
 export const errorHandler: ErrorRequestHandler = (err, req, res, next) => {
   if (res.headersSent) return next(err);
-  let appError = err instanceof AppError ? err : fromHttpError(err);
-  if (!appError && err instanceof Error && err.message === POOL_TIMEOUT) {
-    logger.warn({ method: req.method, path: req.path }, 'no database connection became free in time');
+  let appError = err instanceof AppError ? err : (fromHttpError(err) ?? fromDatabaseError(err));
+  if (appError?.status === 503) {
+    logger.warn({ err, method: req.method, path: req.path }, 'temporarily unavailable');
     res.set('Retry-After', '1');
-    appError = overloaded();
   }
   if (!appError) {
     logger.error({ err, method: req.method, path: req.path }, 'unhandled error');

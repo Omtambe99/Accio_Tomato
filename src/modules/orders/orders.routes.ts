@@ -20,10 +20,11 @@ export function ordersRouter(): Router {
       const key = idempotencyKeySchema.safeParse(req.get('idempotency-key'));
       if (!key.success) {
         throw new ValidationError([
-          { in: 'headers', path: 'Idempotency-Key', message: 'Must be between 1 and 200 characters' },
+          { in: 'headers', path: 'Idempotency-Key', message: 'Must be 1 to 200 printable ASCII characters' },
         ]);
       }
       const { order, created } = await createOrder(body, currentUser(req), key.data);
+      if (!created) res.set('Idempotency-Replayed', 'true');
       res.status(created ? 201 : 200).json(order);
     }),
   );

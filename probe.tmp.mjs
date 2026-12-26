@@ -1,0 +1,14 @@
+import jwt from 'jsonwebtoken';import {createHmac,randomUUID} from 'node:crypto';
+const b='http://localhost:3000';const j=async(m,u,t,d,h)=>{const r=await fetch(b+u,{method:m,headers:{'content-type':'application/json',...(t&&{authorization:'Bearer '+t}),...h},body:typeof d==='string'?d:d&&JSON.stringify(d)});return[r.status,(await r.json())]};
+const [,a]=await j('POST','/api/eval/actors',null,{restaurants:2,customers:1,riders:1});const c=a.customers[0].token,r=a.restaurants[0].id;
+const show=(n,[s,x])=>console.log(n.padEnd(42),s,x.error?.code??x.status);
+show('NUL in item name',await j('POST','/api/orders',c,{restaurant_id:r,items:[{name:'a\u0000b'}]}));
+show('NUL in address',await j('POST','/api/orders',c,{restaurant_id:r,address:'a\u0000b'}));
+show('lone surrogate',await j('POST','/api/orders',c,'{"restaurant_id":"'+r+'","items":[{"name":"\ud800"}]}'));
+show('token of a deleted user',await j('POST','/api/orders',jwt.sign({role:'customer'},process.env.JWT_SECRET,{subject:randomUUID()}),{restaurant_id:r}));
+const k=randomUUID();show('key, first',await j('POST','/api/orders',c,{restaurant_id:r,total:10},{'Idempotency-Key':k}));
+const x=await j('POST','/api/orders',c,{restaurant_id:a.restaurants[1].id,total:999},{'Idempotency-Key':k});show('same key, other restaurant and total '+x[1].total,x);
+show('emoji key',await j('POST','/api/orders',c,{restaurant_id:r},{'Idempotency-Key':'a\tb'}));
+const raw=JSON.stringify({id:'e\u0000',type:'x'});const t=Math.floor(Date.now()/1000);show('NUL in webhook id',await j('POST','/api/payments/webhook',null,raw,{'x-signature':`t=${t},v1=${createHmac('sha256','whsec_aiopen_r2_test').update(t+'.'+raw).digest('hex')}`}));
+show('array body',await j('POST','/api/orders',c,[]));show('null body',await j('POST','/api/orders',c,'null'));
+show('register NUL name',await j('POST','/api/auth/register',null,{email:randomUUID()+'@x.com',password:'12345678',name:'a\u0000'}));

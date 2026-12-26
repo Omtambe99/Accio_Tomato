@@ -18,7 +18,9 @@ server.on('error', (err) => {
 const stopWorkers = env.RUN_WORKERS === 'true' ? startDispatchWorkers() : undefined;
 // Longer than the 60 s that load balancers usually keep a connection, so they never reuse a closed one.
 server.keepAliveTimeout = 65_000;
-server.headersTimeout = 66_000;
+// A client that sends its request very slowly may not hold a connection open for long.
+server.headersTimeout = 20_000;
+server.requestTimeout = 30_000;
 // Node queues 511 new connections by default and refuses the rest, which a spike exceeds.
 server.listen({ port: env.PORT, backlog: 4096 }, () =>
   logger.info({ port: env.PORT, evalHooks: env.ENABLE_EVAL_HOOKS, workers: env.RUN_WORKERS }, 'listening'),

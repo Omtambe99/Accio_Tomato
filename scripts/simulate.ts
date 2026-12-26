@@ -143,15 +143,16 @@ async function runOrder(index: number): Promise<{ id: string; token: string }> {
   await sleep((index / ORDERS) * WINDOW_MS);
   const customer = actors.customers[index % actors.customers.length]!;
   const restaurant = actors.restaurants[index % actors.restaurants.length]!;
+  const body = {
+    restaurant_id: restaurant.id,
+    total: 100 + index,
+    dropoff: { lat: near.lat + jitter(0.06), lng: near.lng + jitter(0.06) },
+  };
   const place = () =>
     must([200, 201], 'POST', '/api/orders', {
       token: customer.token,
       headers: { 'Idempotency-Key': `${RUN}-${index}` },
-      body: {
-        restaurant_id: restaurant.id,
-        total: 100 + index,
-        dropoff: { lat: near.lat + jitter(0.06), lng: near.lng + jitter(0.06) },
-      },
+      body,
     });
   const [order, copy] = await Promise.all([place(), place()]);
   if (order.id !== copy.id) problems.push(`Idempotency-Key ${RUN}-${index} created two orders`);

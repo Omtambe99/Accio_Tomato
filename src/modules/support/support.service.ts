@@ -1,12 +1,13 @@
 import { NotFoundError } from '../../common/errors.js';
 import { logger } from '../../common/logger.js';
+import { retry } from '../../common/retry.js';
 import { pool } from '../../config/db.js';
 import { env } from '../../config/env.js';
 import type { AuthUser } from '../auth/token.js';
 import { loadOrderFor } from '../orders/orders.service.js';
 import { gemini } from './support.gemini.js';
 import { groq } from './support.groq.js';
-import { type Answer, answerWithModel, type StartConversation } from './support.model.js';
+import { type Answer, answerWithModel, ProviderError, type StartConversation } from './support.model.js';
 import type { Question } from './support.schema.js';
 import { createToolbox, type Toolbox } from './support.tools.js';
 
@@ -45,21 +46,40 @@ const providers: Provider[] = [
   ...(env.GROQ_API_KEY ? [{ name: 'groq', start: groq(), pausedUntil: 0 }] : []),
 ];
 
-/** After a slow failure a provider is skipped for a while, so not every customer waits for it. */
-const PAUSE_MS = 60_000;
 const SLOW_MS = 3_000;
+
+/**
+ * How long to leave a provider alone after a failure, so customers do not wait for calls that will
+ * fail again. A wrong key or model name stays wrong, a used-up quota comes back, an overload passes.
+ */
+export function pauseAfter(err: unknown, tookMs: number): number {
+  if (err instanceof ProviderError) {
+    if (err.kind === 'permanent') return 10 * 60_000;
+    if (err.kind === 'rate_limited') return Math.min(err.retryAfterMs ?? 60_000, 10 * 60_000);
+    return 15_000;
+  }
+  return tookMs > SLOW_MS ? 60_000 : 0;
+}
 
 async function answerFromModels(orderId: string, question: string, tools: Toolbox): Promise<Answer | null> {
   for (const provider of providers) {
     const startedAt = Date.now();
     if (startedAt < provider.pausedUntil) continue;
     try {
-      const answer = await answerWithModel(provider.start, orderId, question, tools);
+      const answer = await retry(() => answerWithModel(provider.start, orderId, question, tools), {
+        attempts: 2,
+        baseMs: 300,
+        maxMs: 300,
+        // Only a quick overload is worth a second try. The next provider is faster than waiting.
+        isTransient: (err) =>
+          err instanceof ProviderError && err.kind === 'transient' && Date.now() - startedAt < SLOW_MS,
+      });
       logger.info({ orderId, provider: provider.name }, 'support question answered');
       return answer;
     } catch (err) {
-      if (Date.now() - startedAt > SLOW_MS) provider.pausedUntil = Date.now() + PAUSE_MS;
-      logger.warn({ err, orderId, provider: provider.name }, 'the provider could not answer');
+      const pauseMs = pauseAfter(err, Date.now() - startedAt);
+      provider.pausedUntil = Date.now() + pauseMs;
+      logger.warn({ err, orderId, provider: provider.name, pauseMs }, 'the provider could not answer');
     }
   }
   return null;

@@ -1,8 +1,11 @@
+import { createHash } from 'node:crypto';
 import type pg from 'pg';
 import { afterCommit } from '../../common/background.js';
-import { ConflictError, ForbiddenError, NotFoundError } from '../../common/errors.js';
+import { AppError, ConflictError, ForbiddenError, NotFoundError } from '../../common/errors.js';
 import { logger } from '../../common/logger.js';
+import { retry } from '../../common/retry.js';
 import { pool, withTransaction } from '../../config/db.js';
+import { isConnectionLost, neverRan } from '../../db/errors.js';
 import type { Coords } from '../../utils/geo.js';
 import type { Role } from '../auth/auth.schema.js';
 import type { AuthUser } from '../auth/token.js';
@@ -37,6 +40,7 @@ export type OrderRow = {
   dropoff_lng: number;
   delivery_address: string | null;
   idempotency_key: string | null;
+  request_hash: string | null;
   surge_multiplier: number;
   batch_group_id: string | null;
   created_at: Date;
@@ -50,7 +54,7 @@ export type OrderRow = {
   status_history: StatusHistoryEntry[];
 };
 
-export type Order = Omit<OrderRow, 'idempotency_key'> & { eta_seconds: number | null };
+export type Order = Omit<OrderRow, 'idempotency_key' | 'request_hash'> & { eta_seconds: number | null };
 
 /** Pickup point for a restaurant that never set its position: central Bengaluru. */
 const DEFAULT_PICKUP: Coords = { lat: 12.9716, lng: 77.5946 };
@@ -66,7 +70,7 @@ const TIMESTAMP_COLUMN: Record<Exclude<OrderStatus, 'PLACED'>, string> = {
 };
 
 export async function present(row: OrderRow): Promise<Order> {
-  const { idempotency_key: _, ...order } = row;
+  const { idempotency_key: _key, request_hash: _hash, ...order } = row;
   return { ...order, eta_seconds: remainingTrip(row, await riderPositionFor(row)).eta_seconds };
 }
 
@@ -74,11 +78,34 @@ function takesPart(order: OrderRow, user: AuthUser): boolean {
   return user.role === 'admin' || [order.customer_id, order.restaurant_id, order.rider_id].includes(user.id);
 }
 
-export async function createOrder(
-  input: CreateOrderInput,
-  user: AuthUser,
-  idempotencyKey?: string,
-): Promise<{ order: Order; created: boolean }> {
+/** The same for two requests that ask for the same order, whatever the order of their JSON keys. */
+export function fingerprint(input: CreateOrderInput): string {
+  const sorted = (_key: string, value: unknown) =>
+    typeof value === 'object' && value !== null && !Array.isArray(value)
+      ? Object.fromEntries(Object.entries(value).sort(([a], [b]) => (a < b ? -1 : 1)))
+      : value;
+  return createHash('sha256').update(JSON.stringify(input, sorted)).digest('hex');
+}
+
+type Created = { order: Order; created: boolean };
+
+/**
+ * Places an order. With an idempotency key, sending the same request again returns the first order.
+ *
+ * A lost connection leaves open whether the order was saved. With a key it is safe to try again,
+ * because a second insert does nothing. Without one, the caller gets the error and must decide.
+ */
+export function createOrder(input: CreateOrderInput, user: AuthUser, idempotencyKey?: string): Promise<Created> {
+  return retry(() => insertOrder(input, user, idempotencyKey), {
+    attempts: 4,
+    baseMs: 50,
+    maxMs: 500,
+    isTransient: (err) => neverRan(err) || (idempotencyKey !== undefined && isConnectionLost(err)),
+    onRetry: (err, attempt) => logger.warn({ err, attempt }, 'placing the order failed, trying again'),
+  });
+}
+
+async function insertOrder(input: CreateOrderInput, user: AuthUser, idempotencyKey?: string): Promise<Created> {
   const { rows: restaurants } = await pool.query<{ lat: number | null; lng: number | null }>(
     `SELECT lat, lng FROM users WHERE id = $1 AND role = 'restaurant'`,
     [input.restaurantId],
@@ -102,12 +129,13 @@ export async function createOrder(
     lng: Math.min(180, pickup.lng + DEFAULT_DROPOFF_OFFSET),
   };
   const key = idempotencyKey === undefined ? null : `${user.id}:${idempotencyKey}`;
+  const hash = key && fingerprint(input);
 
   // A parallel insert with the same key waits here for the first one to commit, then does nothing.
   const { rows } = await pool.query<OrderRow>(
     `INSERT INTO orders (customer_id, restaurant_id, total, items, pickup_lat, pickup_lng,
-                         dropoff_lat, dropoff_lng, delivery_address, idempotency_key, status_history)
-     VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10,
+                         dropoff_lat, dropoff_lng, delivery_address, idempotency_key, request_hash, status_history)
+     VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $13,
              jsonb_build_array(jsonb_build_object(
                'from', NULL, 'to', 'PLACED', 'at', now(), 'by', $11::text, 'by_role', $12::text)))
      ON CONFLICT (idempotency_key) DO NOTHING
@@ -125,12 +153,16 @@ export async function createOrder(
       key,
       user.id,
       user.role,
+      hash,
     ],
   );
   if (rows[0]) return { order: await present(rows[0]), created: true };
 
   const { rows: existing } = await pool.query<OrderRow>('SELECT * FROM orders WHERE idempotency_key = $1', [key]);
   if (!existing[0]) throw new Error('An idempotency conflict was reported, but no order has that key');
+  if (existing[0].request_hash && existing[0].request_hash !== hash) {
+    throw new AppError(422, 'IDEMPOTENCY_KEY_REUSED', 'This Idempotency-Key was already used for a different order');
+  }
   return { order: await present(existing[0]), created: false };
 }
 

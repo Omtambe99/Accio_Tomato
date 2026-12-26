@@ -86,9 +86,13 @@ Checks run in this order: order exists (404), caller takes part in it (403), the
 
 | Case | Handling | Result |
 | --- | --- | --- |
-| Same `Idempotency-Key`, sequential or parallel | `INSERT ... ON CONFLICT DO NOTHING`, then read the winner | 201 once, then 200 with the same order |
+| Same `Idempotency-Key`, sequential or parallel | `INSERT ... ON CONFLICT DO NOTHING`, then read the winner | 201 once, then 200 with the same order and `Idempotency-Replayed: true` |
 | Two customers pick the same key | Stored as `{callerId}:{key}` | Two separate orders, and neither sees the other's |
-| Same key, different body | The first order wins | 200 with the original order |
+| Same key, different body | A hash of the first request is stored and compared | `422 IDEMPOTENCY_KEY_REUSED` |
+| Connection lost while an order is saved | With a key the insert is tried again; without one the caller decides | 200 or 201, or `503` |
+| Deadlock or conflict in Postgres | The transaction runs again, up to 4 times with growing random pauses | The normal answer |
+| Postgres is down at start | Tries again for up to about half a minute; a wrong password stops the process at once | The app starts when Postgres does |
+| Text that Postgres cannot store, such as a null character | Database error class 22 becomes a client error | `400 VALIDATION_ERROR` |
 | Accepting an unpaid order | Rule plus `CHECK` constraint | `409 PAYMENT_REQUIRED` |
 | Cancel after pickup or delivery | Rejected | `409 INVALID_TRANSITION` |
 | Any other illegal jump | Rejected | `409 INVALID_STATE_TRANSITION` |

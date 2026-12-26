@@ -47,7 +47,11 @@ async function measure(center: Coords): Promise<number> {
 /** The surge score around a point. Orders within about 1 km of each other share it for 2 seconds. */
 export function currentSurge(center: Coords): Promise<number> {
   const now = Date.now();
-  for (const [key, entry] of cache) if (entry.expiresAt <= now) cache.delete(key);
+  // A Map keeps insertion order and every entry lives equally long, so expired ones are at the front.
+  for (const [key, entry] of cache) {
+    if (entry.expiresAt > now) break;
+    cache.delete(key);
+  }
   const key = `${center.lat.toFixed(2)}:${center.lng.toFixed(2)}`;
   let entry = cache.get(key);
   if (!entry) {

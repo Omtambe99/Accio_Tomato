@@ -48,15 +48,19 @@ export function canBatch(rider: Candidate, trip: Trip): boolean {
   return together - longestAlone < MAX_DETOUR_M;
 }
 
-/** Free riders first, then riders who can batch this order. Nearest first within each group. */
+/**
+ * Free riders first, then riders who can batch this order. `candidates` must be sorted by distance,
+ * as Redis returns them. One pass keeps that order within each group, so nothing is sorted again.
+ */
 export function rankCandidates(candidates: Candidate[], trip: Trip): Candidate[] {
-  const available = candidates
-    .filter((c) => c.commitments < c.capacity)
-    .sort((a, b) => a.distanceKm - b.distanceKm);
-  return [
-    ...available.filter((c) => c.commitments === 0),
-    ...available.filter((c) => c.commitments > 0 && canBatch(c, trip)),
-  ];
+  const free: Candidate[] = [];
+  const batching: Candidate[] = [];
+  for (const c of candidates) {
+    if (c.commitments >= c.capacity) continue;
+    if (c.commitments === 0) free.push(c);
+    else if (canBatch(c, trip)) batching.push(c);
+  }
+  return [...free, ...batching];
 }
 
 export type NearbyRider = { id: string; distanceKm: number; position: Coords };

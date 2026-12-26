@@ -10,6 +10,7 @@ import { follow } from './tracking.hub.js';
 const PATH = '/ws';
 const PING_MS = 30_000;
 const MAX_ORDERS_PER_SOCKET = 50;
+const MAX_BUFFERED_BYTES = 1_000_000;
 
 const messageSchema = z.object({ action: z.enum(['subscribe', 'unsubscribe']), order_id: z.guid() });
 
@@ -36,7 +37,10 @@ function handleSocket(socket: WebSocket, user: AuthUser, firstOrder: string | nu
   const following = new Map<string, (() => void) | null>();
 
   const send = (data: object) => {
-    if (socket.readyState === WebSocket.OPEN) socket.send(JSON.stringify(data));
+    if (socket.readyState !== WebSocket.OPEN) return;
+    // A client that does not read would make messages pile up in memory. It can connect again.
+    if (socket.bufferedAmount > MAX_BUFFERED_BYTES) return socket.terminate();
+    socket.send(JSON.stringify(data));
   };
   const unsubscribe = (id: string) => {
     following.get(id)?.();

@@ -43,7 +43,12 @@ export function createApp({ evalHooks = env.ENABLE_EVAL_HOOKS } = {}): Express {
   });
 
   app.get('/health', async (_req, res) => {
-    const [postgres, redisCheck] = await Promise.allSettled([pool.query('SELECT 1'), redis.ping()]);
+    // Without a limit, a dead database would keep the health check waiting instead of failing it.
+    const tooSlow = new Promise((_, reject) => setTimeout(() => reject(new Error('too slow')), 3_000).unref());
+    const [postgres, redisCheck] = await Promise.allSettled([
+      Promise.race([pool.query('SELECT 1'), tooSlow]),
+      Promise.race([redis.ping(), tooSlow]),
+    ]);
     const checks = { postgres: postgres.status === 'fulfilled', redis: redisCheck.status === 'fulfilled' };
     const healthy = checks.postgres && checks.redis;
     res.status(healthy ? 200 : 503).json({ status: healthy ? 'ok' : 'degraded', checks });
